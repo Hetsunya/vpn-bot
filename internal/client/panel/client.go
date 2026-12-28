@@ -65,6 +65,16 @@ func NewClient(baseURL, username, password string) *Client {
 	}
 }
 
+// NewClientWithHTTPClient is intended for controlled tests and custom
+// transports. A nil client retains the production cookie jar and timeout.
+func NewClientWithHTTPClient(baseURL, username, password string, httpClient *http.Client) *Client {
+	c := NewClient(baseURL, username, password)
+	if httpClient != nil {
+		c.httpClient = httpClient
+	}
+	return c
+}
+
 func (c *Client) Login() error {
 	return c.LoginContext(context.Background())
 }

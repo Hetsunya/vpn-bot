@@ -1,0 +1,36 @@
+name: CI
+on: [push, pull_request]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.23.x'
+      - run: test -z "$(gofmt -l $(find . -name '*.go' -not -path './vendor/*'))"
+      - run: go vet ./...
+      - run: go test ./...
+      - run: go test -race ./...
+  postgres-integration:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: vpn_test
+          POSTGRES_PASSWORD: vpn_test
+          POSTGRES_DB: vpn_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U vpn_test -d vpn_test"
+          --health-interval 2s --health-timeout 3s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.23.x'
+      - run: go test -tags=integration ./internal/repository
+        env:
+          TEST_POSTGRES_DSN: postgres://vpn_test:vpn_test@localhost:5432/vpn_test?sslmode=disable

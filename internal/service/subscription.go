@@ -12,6 +12,7 @@ import (
 
 	"vpn-bot/internal/client/panel"
 	"vpn-bot/internal/model"
+	"vpn-bot/internal/repository"
 )
 
 var ErrNoActiveSubscription = errors.New("no active subscription")
@@ -106,6 +107,54 @@ func NewSubscriptionService(
 	}
 }
 
+// PrepareSubscription creates only database-safe identity data. The caller
+// persists it transactionally before SyncPaymentSubscription contacts 3x-ui.
+func (s *SubscriptionService) PrepareSubscription(ctx context.Context, user int64, days int) (*model.Subscription, error) {
+	if days <= 0 {
+		return nil, fmt.Errorf("prepare subscription: duration must be positive")
+	}
+	server, err := s.servers.GetLeastLoaded(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("prepare subscription: get server: %w", err)
+	}
+	now := s.now().UTC()
+	subID := uuid.NewString()
+	url, err := BuildSubscriptionURL(server.PanelURL, s.subPort, subID)
+	if err != nil {
+		return nil, fmt.Errorf("prepare subscription: build URL: %w", err)
+	}
+	return &model.Subscription{ID: uuid.NewString(), UserTgID: user, ServerID: server.ID, ClientEmail: fmt.Sprintf("sub_%d_%d", user, now.UnixNano()), PanelClientID: uuid.NewString(), SubID: subID, SubscriptionURL: url, ExpiresAt: now.AddDate(0, 0, days), IsActive: true}, nil
+}
+
+// SyncPaymentSubscription performs the retryable, non-transactional panel
+// side effect after payment application has committed.
+func (s *SubscriptionService) SyncPaymentSubscription(ctx context.Context, sub *model.Subscription, create bool) error {
+	inbounds, err := s.panel.GetAllInboundsContext(ctx)
+	if err != nil {
+		return fmt.Errorf("sync subscription: get inbounds: %w", err)
+	}
+	ids := activeInboundIDs(inbounds)
+	if len(ids) == 0 {
+		return fmt.Errorf("sync subscription: no active inbounds")
+	}
+	if create {
+		if err := s.panel.AddClientContext(ctx, ids, sub.ClientEmail, sub.PanelClientID, sub.SubID, sub.ExpiresAt.UnixMilli(), s.trafficBytes); err != nil {
+			return fmt.Errorf("sync subscription: add panel client: %w", err)
+		}
+		return nil
+	}
+	if _, err := s.panel.GetClientContext(ctx, sub.ClientEmail); err != nil {
+		return fmt.Errorf("sync subscription: get panel client: %w", err)
+	}
+	if err := s.panel.UpdateClientContext(ctx, sub.ClientEmail, sub.ExpiresAt.UnixMilli(), s.trafficBytes); err != nil {
+		return fmt.Errorf("sync subscription: update panel client: %w", err)
+	}
+	if err := s.panel.SyncClientInboundsContext(ctx, sub.ClientEmail, ids); err != nil {
+		return fmt.Errorf("sync subscription: sync inbounds: %w", err)
+	}
+	return nil
+}
+
 // ============================================================
 // CREATE / RENEW SUBSCRIPTION
 // ============================================================
@@ -123,6 +172,9 @@ func (s *SubscriptionService) CreateSubscription(
 	now := s.now().UTC()
 
 	old, err := s.subs.GetLatestByUserID(c, user)
+	if err != nil && !errors.Is(err, repository.ErrNotFound) {
+		return "", fmt.Errorf("create subscription: get existing subscription: %w", err)
+	}
 
 	// ========================================================
 	// EXISTING SUBSCRIPTION
@@ -162,23 +214,9 @@ func (s *SubscriptionService) CreateSubscription(
 		)
 
 		if panelErr != nil {
-			// Клиента больше нет.
-			// Восстанавливаем его с теми же:
-			// email / PanelClientID / SubID.
-			if err := s.panel.AddClientContext(
-				c,
-				inboundIDs,
-				old.ClientEmail,
-				old.PanelClientID,
-				old.SubID,
-				newExpiry.UnixMilli(),
-				s.trafficBytes,
-			); err != nil {
-				return "", fmt.Errorf(
-					"renew subscription: recreate missing panel client: %w",
-					err,
-				)
-			}
+			// A transport/authorization error is not evidence that the client is
+			// absent. Recreating in that case can create duplicate credentials.
+			return "", fmt.Errorf("renew subscription: get panel client: %w", panelErr)
 		} else {
 			// Клиент существует — просто обновляем срок.
 			if err := s.panel.UpdateClientContext(
@@ -401,6 +439,10 @@ func (s *SubscriptionService) DisableExpiredSubscriptions(
 
 	return count, nil
 }
+
+// TODO(ACCESS-01): subscriptions currently contain one legacy panel client and
+// server_id. Replace it with a user entitlement plus per-node client records,
+// then revoke every confirmed node record before recording full revocation.
 
 // ============================================================
 // ACTIVE COUNT

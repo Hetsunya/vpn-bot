@@ -34,6 +34,7 @@ type Subscription struct {
 
 type Payment struct {
 	ID        string          `db:"id"`
+	Provider  string          `db:"provider"`
 	UserTgID  int64           `db:"user_tg_id"`
 	InvoiceID int64           `db:"invoice_id"`
 	Amount    decimal.Decimal `db:"amount"`
@@ -41,4 +42,25 @@ type Payment struct {
 	Status    string          `db:"status"`
 	CreatedAt time.Time       `db:"created_at"`
 	PaidAt    *time.Time      `db:"paid_at"`
+}
+
+// PaymentConfirmation is the provider-neutral result of looking up a payment
+// with the provider, rather than trusting a webhook body.
+type PaymentConfirmation struct {
+	ProviderPaymentID int64
+	Status            string
+	Amount            decimal.Decimal
+	Asset             string
+	Payload           string
+}
+
+// PaymentApplication is the durable boundary between a confirmed payment and
+// eventual access provisioning. A payment has at most one application.
+type PaymentApplication struct {
+	PaymentID     string
+	Subscription  Subscription
+	CreateClient  bool
+	SyncStatus    string
+	SyncAttempts  int
+	LastSyncError string
 }

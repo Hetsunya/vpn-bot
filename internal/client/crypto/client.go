@@ -13,12 +13,29 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/shopspring/decimal"
+	"vpn-bot/internal/model"
 )
 
 type Client struct {
 	baseURL    string
 	apiToken   string
 	httpClient *http.Client
+}
+
+// GetPaymentConfirmationContext looks up an invoice at Crypto Pay and returns
+// only the provider-neutral fields the payment service needs to validate it.
+func (c *Client) GetPaymentConfirmationContext(ctx context.Context, invoiceID int64) (*model.PaymentConfirmation, error) {
+	invoice, err := c.GetInvoiceContext(ctx, invoiceID)
+	if err != nil {
+		return nil, err
+	}
+	amount, err := decimal.NewFromString(invoice.Amount)
+	if err != nil {
+		return nil, fmt.Errorf("parse invoice amount: %w", err)
+	}
+	return &model.PaymentConfirmation{ProviderPaymentID: invoice.InvoiceID, Status: invoice.Status, Amount: amount, Asset: invoice.Asset, Payload: invoice.Payload}, nil
 }
 
 // Invoice is the part of a Crypto Pay invoice needed by the application.

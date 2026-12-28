@@ -1,0 +1,226 @@
+//go:build integration
+
+package repository
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/shopspring/decimal"
+	"vpn-bot/internal/model"
+)
+
+func TestPaymentApplicationPostgres(t *testing.T) {
+	dsn := os.Getenv("TEST_POSTGRES_DSN")
+	if dsn == "" {
+		t.Skip("set TEST_POSTGRES_DSN to run PostgreSQL integration tests")
+	}
+	ctx := context.Background()
+	root, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	if _, err = root.Exec(ctx, "CREATE EXTENSION IF NOT EXISTS pgcrypto"); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("fresh schema applies every migration", func(t *testing.T) { _, cleanup := integrationPool(t, ctx, dsn, 4); cleanup() })
+	t.Run("upgrade from migration 2", func(t *testing.T) { _, cleanup := integrationPool(t, ctx, dsn, 2); cleanup() })
+	t.Run("application semantics", func(t *testing.T) {
+		pool, cleanup := integrationPool(t, ctx, dsn, 4)
+		defer cleanup()
+		repo := NewPaymentRepo(pool)
+		base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+		sub := seedSubscription(t, ctx, pool, 1, base.Add(10*24*time.Hour))
+		seedPayment(t, ctx, repo, "p1", 1, 101)
+		app, applied, err := repo.ApplyConfirmedPayment(ctx, "cryptobot", 101, 30, base, nil)
+		if err != nil || !applied {
+			t.Fatalf("apply=%v applied=%v", err, applied)
+		}
+		if !app.Subscription.ExpiresAt.Equal(base.Add(40 * 24 * time.Hour)) {
+			t.Fatalf("expiry=%s", app.Subscription.ExpiresAt)
+		}
+		again, applied, err := repo.ApplyConfirmedPayment(ctx, "cryptobot", 101, 30, base, nil)
+		if err != nil || applied || again.Subscription.ID != sub.ID {
+			t.Fatalf("repeat err=%v applied=%v", err, applied)
+		}
+		got := getSubscription(t, ctx, pool, sub.ID)
+		if !got.ExpiresAt.Equal(base.Add(40 * 24 * time.Hour)) {
+			t.Fatalf("double extension %s", got.ExpiresAt)
+		}
+	})
+	t.Run("concurrent handlers apply once", func(t *testing.T) {
+		pool, cleanup := integrationPool(t, ctx, dsn, 4)
+		defer cleanup()
+		repo := NewPaymentRepo(pool)
+		base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+		sub := seedSubscription(t, ctx, pool, 1, base)
+		seedPayment(t, ctx, repo, "p1", 1, 101)
+		var wg sync.WaitGroup
+		errs := make(chan error, 2)
+		for range 2 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				_, _, err := repo.ApplyConfirmedPayment(context.Background(), "cryptobot", 101, 30, base, nil)
+				errs <- err
+			}()
+		}
+		wg.Wait()
+		close(errs)
+		for err := range errs {
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := getSubscription(t, ctx, pool, sub.ID); !got.ExpiresAt.Equal(base.AddDate(0, 0, 30)) {
+			t.Fatalf("expiry=%s", got.ExpiresAt)
+		}
+	})
+	t.Run("different payments preserve remaining time", func(t *testing.T) {
+		pool, cleanup := integrationPool(t, ctx, dsn, 4)
+		defer cleanup()
+		repo := NewPaymentRepo(pool)
+		base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+		sub := seedSubscription(t, ctx, pool, 1, base.Add(5*24*time.Hour))
+		seedPayment(t, ctx, repo, "p1", 1, 101)
+		seedPayment(t, ctx, repo, "p2", 1, 102)
+		for _, invoice := range []int64{101, 102} {
+			if _, _, err := repo.ApplyConfirmedPayment(ctx, "cryptobot", invoice, 30, base, nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := getSubscription(t, ctx, pool, sub.ID); !got.ExpiresAt.Equal(base.Add(65 * 24 * time.Hour)) {
+			t.Fatalf("expiry=%s", got.ExpiresAt)
+		}
+	})
+	t.Run("rollback and retryable sync", func(t *testing.T) {
+		pool, cleanup := integrationPool(t, ctx, dsn, 4)
+		defer cleanup()
+		repo := NewPaymentRepo(pool)
+		base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+		seedUser(t, ctx, pool, 1)
+		seedPayment(t, ctx, repo, "p1", 1, 101)
+		bad := &model.Subscription{ID: uuid.NewString(), UserTgID: 99}
+		if _, _, err := repo.ApplyConfirmedPayment(ctx, "cryptobot", 101, 30, base, bad); err == nil {
+			t.Fatal("expected rollback")
+		}
+		var status string
+		if err := pool.QueryRow(ctx, `SELECT status FROM payments WHERE provider='cryptobot' AND invoice_id=101`).Scan(&status); err != nil || status != "active" {
+			t.Fatalf("status=%s err=%v", status, err)
+		}
+		draft := newDraft(1, base, 30)
+		app, applied, err := repo.ApplyConfirmedPayment(ctx, "cryptobot", 101, 30, base, draft)
+		if err != nil || !applied {
+			t.Fatalf("apply %v %v", err, applied)
+		}
+		if err := repo.MarkAccessSync(ctx, app.PaymentID, errors.New("panel unavailable")); err != nil {
+			t.Fatal(err)
+		}
+		retry, applied, err := repo.ApplyConfirmedPayment(ctx, "cryptobot", 101, 30, base, nil)
+		if err != nil || applied || retry.SyncStatus != "retry" {
+			t.Fatalf("retry %#v applied=%v err=%v", retry, applied, err)
+		}
+		if err := repo.MarkAccessSync(ctx, app.PaymentID, nil); err != nil {
+			t.Fatal(err)
+		}
+		final, _, err := repo.ApplyConfirmedPayment(ctx, "cryptobot", 101, 30, base, nil)
+		if err != nil || final.SyncStatus != "synced" {
+			t.Fatalf("final %#v err=%v", final, err)
+		}
+	})
+}
+
+func integrationPool(t *testing.T, ctx context.Context, dsn string, through int) (*pgxpool.Pool, func()) {
+	t.Helper()
+	schema := "it_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	root, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = root.Exec(ctx, "CREATE SCHEMA "+schema); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.ConnConfig.RuntimeParams["search_path"] = schema + ",public"
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i <= through; i++ {
+		b, err := os.ReadFile(filepath.Join("..", "..", "migrations", fmt.Sprintf("%05d_%s.up.sql", i, map[int]string{1: "init_schema", 2: "native_subscriptions", 3: "payment_idempotency", 4: "payment_applications"}[i])))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = pool.Exec(ctx, string(b)); err != nil {
+			t.Fatalf("migration %d: %v", i, err)
+		}
+	}
+	if through == 2 {
+		for i := 3; i <= 4; i++ {
+			b, err := os.ReadFile(filepath.Join("..", "..", "migrations", fmt.Sprintf("%05d_%s.up.sql", i, map[int]string{3: "payment_idempotency", 4: "payment_applications"}[i])))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = pool.Exec(ctx, string(b)); err != nil {
+				t.Fatalf("upgrade %d: %v", i, err)
+			}
+		}
+	}
+	return pool, func() { pool.Close(); _, _ = root.Exec(ctx, "DROP SCHEMA "+schema+" CASCADE"); root.Close() }
+}
+func seedUser(t *testing.T, ctx context.Context, p *pgxpool.Pool, id int64) {
+	t.Helper()
+	if _, err := p.Exec(ctx, `INSERT INTO users(tg_id,username) VALUES($1,'u')`, id); err != nil {
+		t.Fatal(err)
+	}
+}
+func seedSubscription(t *testing.T, ctx context.Context, p *pgxpool.Pool, user int64, expiry time.Time) *model.Subscription {
+	t.Helper()
+	seedUser(t, ctx, p, user)
+	var server int
+	if err := p.QueryRow(ctx, `INSERT INTO servers(name,panel_url,api_secret) VALUES('s','https://node','x') RETURNING id`).Scan(&server); err != nil {
+		t.Fatal(err)
+	}
+	s := newDraft(user, expiry, 0)
+	s.ServerID = server
+	s.ExpiresAt = expiry
+	if _, err := p.Exec(ctx, `INSERT INTO subscriptions(`+subscriptionColumns+`) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`, s.ID, s.UserTgID, s.ServerID, s.ClientEmail, s.PanelClientID, s.SubID, s.SubscriptionURL, s.ExpiresAt, s.IsActive); err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+func newDraft(user int64, expiry time.Time, _ int) *model.Subscription {
+	return &model.Subscription{ID: uuid.NewString(), UserTgID: user, ServerID: 1, ClientEmail: "e" + uuid.NewString(), PanelClientID: uuid.NewString(), SubID: uuid.NewString(), SubscriptionURL: "http://sub", ExpiresAt: expiry, IsActive: true}
+}
+func seedPayment(t *testing.T, ctx context.Context, r PaymentRepo, _ string, user, invoice int64) {
+	t.Helper()
+	if err := r.Create(ctx, &model.Payment{ID: uuid.NewString(), Provider: "cryptobot", UserTgID: user, InvoiceID: invoice, Amount: decimal.NewFromInt(10), Asset: "USDT", Status: "active", CreatedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+}
+func getSubscription(t *testing.T, ctx context.Context, p *pgxpool.Pool, id string) *model.Subscription {
+	t.Helper()
+	return mustSubscription(t, ctx, p, id)
+}
+func mustSubscription(t *testing.T, ctx context.Context, p *pgxpool.Pool, id string) *model.Subscription {
+	t.Helper()
+	s, err := scanSubscription(ctx, p, `SELECT `+subscriptionColumns+` FROM subscriptions WHERE id=$1`, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
