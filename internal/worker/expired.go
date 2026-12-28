@@ -31,6 +31,12 @@ func (w *ExpiredWorker) Start(ctx context.Context) {
 	for {
 		select {
 		case <-ticker.C:
+			if _, err := w.subService.SyncActiveSubscriptions(ctx); err != nil {
+				log.Printf("active-node synchronization error: %v", err)
+			}
+			if _, err := w.subService.ReconcilePending(ctx, 100); err != nil {
+				log.Printf("node reconciliation error: %v", err)
+			}
 			count, err := w.subService.DisableExpiredSubscriptions(ctx)
 			if err != nil {
 				log.Printf("expired worker error: %v", err)

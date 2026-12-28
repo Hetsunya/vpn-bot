@@ -1,0 +1,7 @@
+.git
+.env
+*.md
+bin
+tmp
+*.test
+**/.DS_Store

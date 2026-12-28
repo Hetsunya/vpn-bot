@@ -764,6 +764,7 @@ Name: Server 1
 URL: http://...
 Username: ...
 Password: ...
+Inbounds: 1,2
 
 Или /cancel для отмены.`,
 	); err != nil {
@@ -787,7 +788,7 @@ func (b *Bot) handleServerInput(c telebot.Context) error {
 		return nil
 	}
 
-	name, panelURL, password, err := parseServerInput(c.Text())
+	name, panelURL, username, password, inboundIDs, err := parseServerInput(c.Text())
 	if err != nil {
 		return c.Send(
 			"Неверный формат. Укажите URL и Password. Используйте /cancel для отмены.",
@@ -795,10 +796,13 @@ func (b *Bot) handleServerInput(c telebot.Context) error {
 	}
 
 	server := &model.Server{
-		Name:      name,
-		PanelURL:  panelURL,
-		APISecret: password,
-		IsActive:  true,
+		Name:          name,
+		PanelURL:      panelURL,
+		APISecret:     password,
+		PanelUsername: username,
+		PanelPassword: password,
+		InboundIDs:    inboundIDs,
+		IsActive:      true,
 	}
 
 	if err := b.serverRepo.Create(botContext(c), server); err != nil {
@@ -873,7 +877,9 @@ func botContext(c telebot.Context) context.Context {
 func parseServerInput(text string) (
 	name,
 	panelURL,
+	username,
 	password string,
+	inboundIDs []int,
 	err error,
 ) {
 	values := make(map[string]string)
@@ -887,12 +893,22 @@ func parseServerInput(text string) (
 	}
 
 	panelURL = values["url"]
+	username = values["username"]
 	password = values["password"]
 
-	if panelURL == "" || password == "" {
-		return "", "", "", fmt.Errorf(
-			"URL and Password are required",
+	if panelURL == "" || username == "" || password == "" {
+		return "", "", "", "", nil, fmt.Errorf(
+			"URL, Username and Password are required",
 		)
+	}
+	if raw := values["inbounds"]; raw != "" {
+		for _, part := range strings.Split(raw, ",") {
+			id, e := strconv.Atoi(strings.TrimSpace(part))
+			if e != nil || id <= 0 {
+				return "", "", "", "", nil, fmt.Errorf("invalid Inbounds")
+			}
+			inboundIDs = append(inboundIDs, id)
+		}
 	}
 
 	name = values["name"]
@@ -901,7 +917,7 @@ func parseServerInput(text string) (
 		name = "Server " + time.Now().Format("20060102150405")
 	}
 
-	return name, panelURL, password, nil
+	return name, panelURL, username, password, inboundIDs, nil
 }
 
 func (b *Bot) SendMySubscription(tgID int64) error {

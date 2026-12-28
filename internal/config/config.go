@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -20,6 +21,7 @@ type Config struct {
 	DefaultSubDurationDays int
 	DefaultSubTrafficGB    int64
 	WebhookAddr            string
+	PublicBaseURL          string
 	PanelSubPort           int
 
 	DBHost     string
@@ -29,16 +31,13 @@ type Config struct {
 	DBName     string
 	DBSSLMode  string
 
-	PanelURL       string
-	PanelUsername  string
-	PanelPassword  string
 	CryptoAPIURL   string
 	CryptoAPIToken string
 }
 
 func Load() (*Config, error) {
 
-	if err := godotenv.Load(); err != nil && !os.IsNotExist(err) {
+	if err := loadDotenv(); err != nil && !os.IsNotExist(err) {
 		return nil, fmt.Errorf("load .env: %w", err)
 	}
 	adminIDs, err := parseAdminIDs(os.Getenv("ADMIN_IDS"))
@@ -55,6 +54,7 @@ func Load() (*Config, error) {
 		DefaultSubDurationDays: envInt("DEFAULT_SUB_DURATION_DAYS", 30),
 		DefaultSubTrafficGB:    int64(envInt("DEFAULT_SUB_TRAFFIC_GB", 0)),
 		WebhookAddr:            envOrDefault("WEBHOOK_ADDR", ":8080"),
+		PublicBaseURL:          strings.TrimRight(os.Getenv("PUBLIC_BASE_URL"), "/"),
 		PanelSubPort:           envInt("PANEL_SUB_PORT", 2096),
 
 		DBHost:     os.Getenv("DB_HOST"),
@@ -64,15 +64,52 @@ func Load() (*Config, error) {
 		DBName:     os.Getenv("DB_NAME"),
 		DBSSLMode:  envFirst("DB_SSL_MODE", "DB_SSLMODE"),
 
-		PanelURL:       os.Getenv("PANEL_URL"),
-		PanelUsername:  os.Getenv("PANEL_USERNAME"),
-		PanelPassword:  os.Getenv("PANEL_PASSWORD"),
 		CryptoAPIURL:   envFirst("CRYPTO_API_URL", "CRYPTOBOT_API_URL"),
 		CryptoAPIToken: envFirst("CRYPTO_API_TOKEN", "CRYPTOBOT_TOKEN"),
 	}
 
+	if err := config.Validate(); err != nil {
+		return nil, err
+	}
 	return &config, nil
 
+}
+
+func loadDotenv() error {
+	dir, err := os.Getwd()
+	if err != nil {
+		return err
+	}
+	for {
+		path := filepath.Join(dir, ".env")
+		if _, err := os.Stat(path); err == nil {
+			return godotenv.Load(path)
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			break
+		}
+		dir = parent
+	}
+	return os.ErrNotExist
+}
+func (c Config) Validate() error {
+	missing := []string{}
+	for _, p := range []struct{ k, v string }{{"BOT_TOKEN", c.BOTtoken}, {"DB_HOST", c.DBHost}, {"DB_PORT", c.DBPort}, {"DB_USER", c.DBUser}, {"DB_PASSWORD", c.DBPassword}, {"DB_NAME", c.DBName}, {"CRYPTO_API_TOKEN", c.CryptoAPIToken}, {"DEFAULT_SUB_PRICE", c.DefaultSubPrice}, {"PUBLIC_BASE_URL", c.PublicBaseURL}} {
+		if strings.TrimSpace(p.v) == "" {
+			missing = append(missing, p.k)
+		}
+	}
+	if c.DefaultSubDurationDays <= 0 {
+		missing = append(missing, "DEFAULT_SUB_DURATION_DAYS")
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("missing required configuration: %s", strings.Join(missing, ", "))
+	}
+	if _, err := url.ParseRequestURI(c.PublicBaseURL); err != nil {
+		return fmt.Errorf("invalid PUBLIC_BASE_URL")
+	}
+	return nil
 }
 
 func parseAdminIDs(value string) ([]int64, error) {

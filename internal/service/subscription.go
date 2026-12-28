@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -29,6 +30,27 @@ type SubscriptionRepository interface {
 type ServerRepository interface {
 	GetByID(context.Context, int) (*model.Server, error)
 	GetLeastLoaded(context.Context) (*model.Server, error)
+}
+
+type allServersRepository interface {
+	GetAll(context.Context) ([]model.Server, error)
+}
+type NodeClientRepository interface {
+	Ensure(context.Context, *model.NodeClient) (*model.NodeClient, error)
+	GetBySubscription(context.Context, string) ([]model.NodeClient, error)
+	GetPending(context.Context, int) ([]model.NodeClient, error)
+	UpdateSync(context.Context, *model.NodeClient, error, string) error
+	MarkRevoking(context.Context, string) error
+}
+type PanelFactory func(model.Server) PanelClient
+type tokenSubscriptionRepository interface {
+	GetByToken(context.Context, string) (*model.Subscription, error)
+}
+type idSubscriptionRepository interface {
+	GetByID(context.Context, string) (*model.Subscription, error)
+}
+type activeSubscriptionRepository interface {
+	GetActiveAll(context.Context) ([]model.Subscription, error)
 }
 
 type PanelClient interface {
@@ -82,6 +104,9 @@ type SubscriptionService struct {
 	now          func() time.Time
 	subPort      int
 	trafficBytes int64
+	nodes        NodeClientRepository
+	panelFactory PanelFactory
+	publicURL    string
 }
 
 func NewSubscriptionService(
@@ -89,7 +114,7 @@ func NewSubscriptionService(
 	servers ServerRepository,
 	panelClient PanelClient,
 	subPort int,
-	trafficGB int64,
+	trafficGB int64, nodeRepos ...NodeClientRepository,
 ) *SubscriptionService {
 	var trafficBytes int64
 
@@ -97,7 +122,7 @@ func NewSubscriptionService(
 		trafficBytes = trafficGB * 1024 * 1024 * 1024
 	}
 
-	return &SubscriptionService{
+	s := &SubscriptionService{
 		subs:         subs,
 		servers:      servers,
 		panel:        panelClient,
@@ -105,7 +130,14 @@ func NewSubscriptionService(
 		subPort:      subPort,
 		trafficBytes: trafficBytes,
 	}
+	if len(nodeRepos) > 0 {
+		s.nodes = nodeRepos[0]
+	}
+	return s
 }
+
+func (s *SubscriptionService) SetPanelFactory(f PanelFactory) { s.panelFactory = f }
+func (s *SubscriptionService) SetPublicURL(base string)       { s.publicURL = strings.TrimRight(base, "/") }
 
 // PrepareSubscription creates only database-safe identity data. The caller
 // persists it transactionally before SyncPaymentSubscription contacts 3x-ui.
@@ -129,6 +161,9 @@ func (s *SubscriptionService) PrepareSubscription(ctx context.Context, user int6
 // SyncPaymentSubscription performs the retryable, non-transactional panel
 // side effect after payment application has committed.
 func (s *SubscriptionService) SyncPaymentSubscription(ctx context.Context, sub *model.Subscription, create bool) error {
+	if s.nodes != nil {
+		return s.syncAllNodes(ctx, sub)
+	}
 	inbounds, err := s.panel.GetAllInboundsContext(ctx)
 	if err != nil {
 		return fmt.Errorf("sync subscription: get inbounds: %w", err)
@@ -153,6 +188,210 @@ func (s *SubscriptionService) SyncPaymentSubscription(ctx context.Context, sub *
 		return fmt.Errorf("sync subscription: sync inbounds: %w", err)
 	}
 	return nil
+}
+
+// syncAllNodes provisions every active server independently. A failed node is
+// persisted as retry while successful nodes remain usable.
+func (s *SubscriptionService) syncAllNodes(ctx context.Context, sub *model.Subscription) error {
+	all, ok := s.servers.(allServersRepository)
+	if !ok {
+		return fmt.Errorf("sync nodes: server repository does not list servers")
+	}
+	servers, err := all.GetAll(ctx)
+	if err != nil {
+		return fmt.Errorf("sync nodes: list servers: %w", err)
+	}
+	var failures []string
+	for _, server := range servers {
+		if !server.IsActive {
+			continue
+		}
+		n := &model.NodeClient{SubscriptionID: sub.ID, ServerID: server.ID, ClientEmail: fmt.Sprintf("sub_%s_n%d", sub.ID[:8], server.ID), PanelClientID: sub.PanelClientID}
+		if n.PanelClientID == "" {
+			n.PanelClientID = uuid.NewString()
+		}
+		stored, err := s.nodes.Ensure(ctx, n)
+		if err != nil {
+			failures = append(failures, server.Name+": record")
+			continue
+		}
+		err = s.syncNode(ctx, sub, server, stored)
+		if err != nil {
+			failures = append(failures, server.Name+": "+err.Error())
+		}
+	}
+	if len(failures) > 0 {
+		return fmt.Errorf("sync nodes: %s", strings.Join(failures, "; "))
+	}
+	return nil
+}
+
+func (s *SubscriptionService) syncNode(ctx context.Context, sub *model.Subscription, server model.Server, n *model.NodeClient) error {
+	p := s.panel
+	if s.panelFactory != nil {
+		p = s.panelFactory(server)
+	}
+	if p == nil {
+		return fmt.Errorf("panel client unavailable")
+	}
+	ids := server.InboundIDs
+	if len(ids) == 0 {
+		inbounds, err := p.GetAllInboundsContext(ctx)
+		if err != nil {
+			_ = s.nodes.UpdateSync(ctx, n, err, "")
+			return err
+		}
+		ids = activeInboundIDs(inbounds)
+	}
+	if len(ids) == 0 {
+		err := fmt.Errorf("no configured active inbounds")
+		_ = s.nodes.UpdateSync(ctx, n, err, "")
+		return err
+	}
+	if n.Status == "revoking" {
+		err := p.DeleteClientContext(ctx, n.ClientEmail)
+		_ = s.nodes.UpdateSync(ctx, n, err, "")
+		return err
+	}
+	// An uncertain previous add is reconciled by looking up the deterministic email.
+	if _, err := p.GetClientContext(ctx, n.ClientEmail); err != nil {
+		err = p.AddClientContext(ctx, ids, n.ClientEmail, n.PanelClientID, "", sub.ExpiresAt.UnixMilli(), s.trafficBytes)
+		if err != nil {
+			_ = s.nodes.UpdateSync(ctx, n, err, "")
+			return err
+		}
+	} else if err = p.UpdateClientContext(ctx, n.ClientEmail, sub.ExpiresAt.UnixMilli(), s.trafficBytes); err != nil {
+		_ = s.nodes.UpdateSync(ctx, n, err, "")
+		return err
+	}
+	if err := p.SyncClientInboundsContext(ctx, n.ClientEmail, ids); err != nil {
+		_ = s.nodes.UpdateSync(ctx, n, err, "")
+		return err
+	}
+	uri, err := s.nodeURI(ctx, p, server, n, ids[0])
+	if err != nil {
+		_ = s.nodes.UpdateSync(ctx, n, err, "")
+		return err
+	}
+	return s.nodes.UpdateSync(ctx, n, nil, uri)
+}
+func (s *SubscriptionService) nodeURI(ctx context.Context, p PanelClient, server model.Server, n *model.NodeClient, inbound int) (string, error) {
+	settings, ok := p.(interface {
+		GetInboundSettingsContext(context.Context, int) (*panel.InboundSettings, error)
+	})
+	if !ok {
+		return "", fmt.Errorf("panel does not expose inbound settings")
+	}
+	x, err := settings.GetInboundSettingsContext(ctx, inbound)
+	if err != nil {
+		return "", err
+	}
+	q := url.Values{"encryption": {"none"}, "security": {"reality"}, "sni": {x.SNI}, "pbk": {x.PublicKey}, "sid": {x.ShortID}, "type": {"tcp"}, "fp": {"chrome"}}
+	return fmt.Sprintf("vless://%s@%s:%d?%s#%s", url.PathEscape(n.PanelClientID), x.ServerIP, x.ServerPort, q.Encode(), url.QueryEscape(server.Name)), nil
+}
+
+// ReconcilePending safely retries failed provisioning/revocation work.
+func (s *SubscriptionService) ReconcilePending(ctx context.Context, limit int) (int, error) {
+	if s.nodes == nil {
+		return 0, nil
+	}
+	lookup, ok := s.subs.(idSubscriptionRepository)
+	if !ok {
+		return 0, fmt.Errorf("subscription repository does not support ID lookup")
+	}
+	pending, err := s.nodes.GetPending(ctx, limit)
+	if err != nil {
+		return 0, err
+	}
+	done := 0
+	var failures []string
+	for i := range pending {
+		n := &pending[i]
+		sub, err := lookup.GetByID(ctx, n.SubscriptionID)
+		if err != nil {
+			failures = append(failures, err.Error())
+			continue
+		}
+		server, err := s.servers.GetByID(ctx, n.ServerID)
+		if err != nil {
+			failures = append(failures, err.Error())
+			continue
+		}
+		if err = s.syncNode(ctx, sub, *server, n); err != nil {
+			failures = append(failures, err.Error())
+			continue
+		}
+		done++
+	}
+	if len(failures) > 0 {
+		return done, fmt.Errorf("reconcile node clients: %s", strings.Join(failures, "; "))
+	}
+	return done, nil
+}
+
+// SyncActiveSubscriptions creates pending node-client records for newly active
+// servers, so enabling a node eventually grants all current entitlements.
+func (s *SubscriptionService) SyncActiveSubscriptions(ctx context.Context) (int, error) {
+	if s.nodes == nil {
+		return 0, nil
+	}
+	all, ok := s.subs.(activeSubscriptionRepository)
+	if !ok {
+		return 0, fmt.Errorf("subscription repository does not list active subscriptions")
+	}
+	subs, err := all.GetActiveAll(ctx)
+	if err != nil {
+		return 0, err
+	}
+	done := 0
+	var failures []string
+	for i := range subs {
+		if err := s.syncAllNodes(ctx, &subs[i]); err != nil {
+			failures = append(failures, err.Error())
+		} else {
+			done++
+		}
+	}
+	if len(failures) > 0 {
+		return done, fmt.Errorf("sync active subscriptions: %s", strings.Join(failures, "; "))
+	}
+	return done, nil
+}
+
+// UnifiedConfigurations returns newline-delimited VLESS URIs. The opaque
+// subscription token is the only credential accepted by the public endpoint.
+func (s *SubscriptionService) UnifiedConfigurations(ctx context.Context, token string) ([]string, error) {
+	if s.nodes == nil {
+		return nil, fmt.Errorf("unified subscriptions are not configured")
+	}
+	lookup, ok := s.subs.(tokenSubscriptionRepository)
+	if !ok {
+		return nil, fmt.Errorf("subscription repository does not support token lookup")
+	}
+	sub, err := lookup.GetByToken(ctx, token)
+	if err != nil {
+		return nil, err
+	}
+	nodes, err := s.nodes.GetBySubscription(ctx, sub.ID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(nodes))
+	seen := map[string]bool{}
+	for _, n := range nodes {
+		if n.Status != "provisioned" || n.ConfigURI == "" {
+			continue
+		}
+		u, err := url.Parse(n.ConfigURI)
+		if err != nil || u.Scheme != "vless" || u.User == nil || u.Host == "" {
+			continue
+		}
+		if !seen[n.ConfigURI] {
+			seen[n.ConfigURI] = true
+			out = append(out, n.ConfigURI)
+		}
+	}
+	return out, nil
 }
 
 // ============================================================
@@ -407,6 +646,24 @@ func (s *SubscriptionService) DisableExpiredSubscriptions(
 	}
 
 	count := 0
+	if s.nodes != nil {
+		for i := range expired {
+			sub := &expired[i]
+			if err := s.nodes.MarkRevoking(c, sub.ID); err != nil {
+				return count, fmt.Errorf("disable expired subscriptions: mark node clients: %w", err)
+			}
+			sub.IsActive = false
+			sub.Status = "expired"
+			if err := s.subs.Update(c, sub); err != nil {
+				return count, err
+			}
+			count++
+		}
+		if _, err := s.ReconcilePending(c, 100); err != nil {
+			return count, err
+		}
+		return count, nil
+	}
 
 	for i := range expired {
 		sub := &expired[i]
@@ -440,9 +697,8 @@ func (s *SubscriptionService) DisableExpiredSubscriptions(
 	return count, nil
 }
 
-// TODO(ACCESS-01): subscriptions currently contain one legacy panel client and
-// server_id. Replace it with a user entitlement plus per-node client records,
-// then revoke every confirmed node record before recording full revocation.
+// Legacy panel fields remain on subscriptions for migration compatibility.
+// Node clients are the authoritative per-server access records.
 
 // ============================================================
 // ACTIVE COUNT

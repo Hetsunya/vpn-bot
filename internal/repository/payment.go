@@ -145,7 +145,7 @@ func (r *paymentRepo) ApplyConfirmedPayment(ctx context.Context, provider string
 			return nil, false, fmt.Errorf("subscription draft user does not match payment")
 		}
 		sub = draft
-		if _, err = tx.Exec(ctx, `INSERT INTO subscriptions (`+subscriptionColumns+`) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`, sub.ID, sub.UserTgID, sub.ServerID, sub.ClientEmail, sub.PanelClientID, sub.SubID, sub.SubscriptionURL, sub.ExpiresAt, sub.IsActive); err != nil {
+		if _, err = tx.Exec(ctx, `INSERT INTO subscriptions (`+subscriptionColumns+`,subscription_token,status,tariff_days) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'active',$11)`, sub.ID, sub.UserTgID, sub.ServerID, sub.ClientEmail, sub.PanelClientID, sub.SubID, sub.SubscriptionURL, sub.ExpiresAt, sub.IsActive, sub.SubscriptionToken, days); err != nil {
 			return nil, false, fmt.Errorf("create subscription: %w", err)
 		}
 		createClient = true

@@ -34,10 +34,10 @@ func TestPaymentApplicationPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	t.Run("fresh schema applies every migration", func(t *testing.T) { _, cleanup := integrationPool(t, ctx, dsn, 4); cleanup() })
+	t.Run("fresh schema applies every migration", func(t *testing.T) { _, cleanup := integrationPool(t, ctx, dsn, 5); cleanup() })
 	t.Run("upgrade from migration 2", func(t *testing.T) { _, cleanup := integrationPool(t, ctx, dsn, 2); cleanup() })
 	t.Run("application semantics", func(t *testing.T) {
-		pool, cleanup := integrationPool(t, ctx, dsn, 4)
+		pool, cleanup := integrationPool(t, ctx, dsn, 5)
 		defer cleanup()
 		repo := NewPaymentRepo(pool)
 		base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -60,7 +60,7 @@ func TestPaymentApplicationPostgres(t *testing.T) {
 		}
 	})
 	t.Run("concurrent handlers apply once", func(t *testing.T) {
-		pool, cleanup := integrationPool(t, ctx, dsn, 4)
+		pool, cleanup := integrationPool(t, ctx, dsn, 5)
 		defer cleanup()
 		repo := NewPaymentRepo(pool)
 		base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -88,7 +88,7 @@ func TestPaymentApplicationPostgres(t *testing.T) {
 		}
 	})
 	t.Run("different payments preserve remaining time", func(t *testing.T) {
-		pool, cleanup := integrationPool(t, ctx, dsn, 4)
+		pool, cleanup := integrationPool(t, ctx, dsn, 5)
 		defer cleanup()
 		repo := NewPaymentRepo(pool)
 		base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -105,7 +105,7 @@ func TestPaymentApplicationPostgres(t *testing.T) {
 		}
 	})
 	t.Run("rollback and retryable sync", func(t *testing.T) {
-		pool, cleanup := integrationPool(t, ctx, dsn, 4)
+		pool, cleanup := integrationPool(t, ctx, dsn, 5)
 		defer cleanup()
 		repo := NewPaymentRepo(pool)
 		base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -161,7 +161,7 @@ func integrationPool(t *testing.T, ctx context.Context, dsn string, through int)
 		t.Fatal(err)
 	}
 	for i := 1; i <= through; i++ {
-		b, err := os.ReadFile(filepath.Join("..", "..", "migrations", fmt.Sprintf("%05d_%s.up.sql", i, map[int]string{1: "init_schema", 2: "native_subscriptions", 3: "payment_idempotency", 4: "payment_applications"}[i])))
+		b, err := os.ReadFile(filepath.Join("..", "..", "migrations", fmt.Sprintf("%05d_%s.up.sql", i, map[int]string{1: "init_schema", 2: "native_subscriptions", 3: "payment_idempotency", 4: "payment_applications", 5: "unified_subscriptions"}[i])))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -170,8 +170,8 @@ func integrationPool(t *testing.T, ctx context.Context, dsn string, through int)
 		}
 	}
 	if through == 2 {
-		for i := 3; i <= 4; i++ {
-			b, err := os.ReadFile(filepath.Join("..", "..", "migrations", fmt.Sprintf("%05d_%s.up.sql", i, map[int]string{3: "payment_idempotency", 4: "payment_applications"}[i])))
+		for i := 3; i <= 5; i++ {
+			b, err := os.ReadFile(filepath.Join("..", "..", "migrations", fmt.Sprintf("%05d_%s.up.sql", i, map[int]string{3: "payment_idempotency", 4: "payment_applications", 5: "unified_subscriptions"}[i])))
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -16,7 +16,9 @@ type SubRepo interface {
 	GetLatestByUserID(context.Context, int64) (*model.Subscription, error)
 	GetByClientEmail(context.Context, string) (*model.Subscription, error)
 	GetBySubID(context.Context, string) (*model.Subscription, error)
+	GetByToken(context.Context, string) (*model.Subscription, error)
 	GetActiveByUserID(context.Context, int64) ([]model.Subscription, error)
+	GetActiveAll(context.Context) ([]model.Subscription, error)
 	GetExpired(context.Context, time.Time) ([]model.Subscription, error)
 	Update(context.Context, *model.Subscription) error
 	Delete(context.Context, string) error
@@ -47,6 +49,9 @@ func (r *subRepo) GetByClientEmail(c context.Context, v string) (*model.Subscrip
 func (r *subRepo) GetBySubID(c context.Context, v string) (*model.Subscription, error) {
 	return r.one(c, `SELECT `+subscriptionColumns+` FROM subscriptions WHERE sub_id=$1`, v)
 }
+func (r *subRepo) GetByToken(c context.Context, v string) (*model.Subscription, error) {
+	return r.one(c, `SELECT `+subscriptionColumns+` FROM subscriptions WHERE subscription_token=$1 AND is_active=TRUE AND status='active' AND expires_at>NOW()`, v)
+}
 func (r *subRepo) one(c context.Context, q string, a any) (*model.Subscription, error) {
 	s := &model.Subscription{}
 	e := r.db.QueryRow(c, q, a).Scan(&s.ID, &s.UserTgID, &s.ServerID, &s.ClientEmail, &s.PanelClientID, &s.SubID, &s.SubscriptionURL, &s.ExpiresAt, &s.IsActive)
@@ -61,11 +66,14 @@ func (r *subRepo) one(c context.Context, q string, a any) (*model.Subscription, 
 func (r *subRepo) GetActiveByUserID(c context.Context, id int64) ([]model.Subscription, error) {
 	return r.many(c, `SELECT `+subscriptionColumns+` FROM subscriptions WHERE user_tg_id=$1 AND is_active=TRUE AND expires_at>NOW() AND sub_id IS NOT NULL ORDER BY expires_at`, id)
 }
+func (r *subRepo) GetActiveAll(c context.Context) ([]model.Subscription, error) {
+	return r.many(c, `SELECT `+subscriptionColumns+` FROM subscriptions WHERE is_active=TRUE AND status='active' AND expires_at>NOW()`)
+}
 func (r *subRepo) GetExpired(c context.Context, n time.Time) ([]model.Subscription, error) {
 	return r.many(c, `SELECT `+subscriptionColumns+` FROM subscriptions WHERE is_active=TRUE AND expires_at<=$1 ORDER BY expires_at`, n)
 }
-func (r *subRepo) many(c context.Context, q string, a any) ([]model.Subscription, error) {
-	rows, e := r.db.Query(c, q, a)
+func (r *subRepo) many(c context.Context, q string, a ...any) ([]model.Subscription, error) {
+	rows, e := r.db.Query(c, q, a...)
 	if e != nil {
 		return nil, fmt.Errorf("get subscriptions: %w", e)
 	}

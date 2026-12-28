@@ -14,6 +14,8 @@ import (
 	"vpn-bot/internal/client/crypto"
 	"vpn-bot/internal/client/panel"
 	"vpn-bot/internal/config"
+	"vpn-bot/internal/migrate"
+	"vpn-bot/internal/model"
 	"vpn-bot/internal/repository"
 	"vpn-bot/internal/service"
 	"vpn-bot/internal/worker"
@@ -31,14 +33,21 @@ func main() {
 		log.Fatal(err)
 	}
 	defer pool.Close()
+	if err := migrate.Apply(appCtx, pool, migrate.FindDir()); err != nil {
+		log.Fatal(err)
+	}
 
 	userRepo := repository.NewUserRepo(pool)
 	serverRepo := repository.NewServerRepo(pool)
 	subRepo := repository.NewSubRepo(pool)
 	paymentRepo := repository.NewPaymentRepo(pool)
-	panelClient := panel.NewClient(cfg.PanelURL, cfg.PanelUsername, cfg.PanelPassword)
+	nodeClientRepo := repository.NewNodeClientRepo(pool)
 	cryptoClient := crypto.NewClient(cfg.CryptoAPIURL, cfg.CryptoAPIToken)
-	subService := service.NewSubscriptionService(subRepo, serverRepo, panelClient, cfg.PanelSubPort, cfg.DefaultSubTrafficGB)
+	subService := service.NewSubscriptionService(subRepo, serverRepo, nil, cfg.PanelSubPort, cfg.DefaultSubTrafficGB, nodeClientRepo)
+	subService.SetPublicURL(cfg.PublicBaseURL)
+	subService.SetPanelFactory(func(server model.Server) service.PanelClient {
+		return panel.NewClient(server.PanelURL, server.PanelUsername, server.PanelPassword)
+	})
 	paymentService := service.NewPaymentService(paymentRepo, subService, cryptoClient)
 	expiredWorker := worker.NewExpiredWorker(subService, time.Hour)
 	telegramBot, err := bot.NewBot(cfg.BOTtoken, subService, paymentService, userRepo, serverRepo, cfg.AdminIDs, cfg.DefaultSubPrice, cfg.DefaultSubDurationDays)
@@ -48,7 +57,7 @@ func main() {
 	paymentService.SetPaymentSuccessHandler(
 		telegramBot.SendMySubscription,
 	)
-	webhookServer := bot.NewWebhookServer(cfg.WebhookAddr, paymentService)
+	webhookServer := bot.NewWebhookServer(cfg.WebhookAddr, paymentService, subService)
 	go expiredWorker.Start(appCtx)
 
 	go func() {
