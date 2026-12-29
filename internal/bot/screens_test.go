@@ -60,7 +60,7 @@ func TestNavigationAndHTML(t *testing.T) {
 	}
 	p := &model.Payment{ID: uuid.NewString(), Asset: "EUR", DurationDays: 90, Amount: plan.Price(methods[0]), PayURL: "https://example.org"}
 	bill := invoice(p, methods[0], model.Awaiting, 3)
-	if !strings.Contains(bill.Text, "&lt;test&gt;") || !strings.Contains(bill.Text, "A &amp; B") || bill.Rows[2][0].Data != "check:"+p.ID {
+	if !strings.Contains(bill.Text, "&lt;test&gt;") || !strings.Contains(bill.Text, "A &amp; B") || bill.Rows[1][0].Data != "check:"+p.ID {
 		t.Fatal("invoice")
 	}
 	expired := invoice(p, methods[0], model.Expired, 3)
@@ -70,7 +70,11 @@ func TestNavigationAndHTML(t *testing.T) {
 	if b.mainScreen(a, p.ID).Rows[0][0].Data != "check:"+p.ID {
 		t.Fatal("missing invoice shortcut")
 	}
-	for _, screen := range []screen{b.mainScreen(a, ""), b.plans(methods, "sub"), instructions("sub"), m, bill, s, expired} {
+	main := b.mainScreen(a, "")
+	if main.Rows[0][0].Data != "sub" || main.Rows[1][0].Data != "plans" || b.mainScreen(service.Access{}, "").Rows[0][0].Data != "plans" {
+		t.Fatal("wrong primary action")
+	}
+	for _, screen := range []screen{main, b.plans(methods, "sub"), instructions("sub"), m, bill, s, expired} {
 		for _, line := range screen.Rows {
 			for _, btn := range line {
 				if len(btn.Data) > 64 {
@@ -78,7 +82,7 @@ func TestNavigationAndHTML(t *testing.T) {
 				}
 			}
 		}
-		if screen.Rows[len(screen.Rows)-1][len(screen.Rows[len(screen.Rows)-1])-1].Data != "home" && screen.Rows[0][0].Data != "plans" {
+		if screen.Banner != "main" && screen.Rows[len(screen.Rows)-1][len(screen.Rows[len(screen.Rows)-1])-1].Data != "home" {
 			t.Fatal("missing home")
 		}
 	}

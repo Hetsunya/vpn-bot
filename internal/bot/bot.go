@@ -3,7 +3,6 @@ package bot
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -33,6 +32,7 @@ type subscriptionReader interface {
 }
 
 type Bot struct {
+	media                    *bannerStore
 	refreshing               map[messageKey]bool
 	tb                       *telebot.Bot
 	subService               subscriptionReader
@@ -70,7 +70,7 @@ func NewBot(cfg *config.Config, subs subscriptionReader, pay *service.PaymentSer
 	if err != nil {
 		return nil, err
 	}
-	return &Bot{refreshing: map[messageKey]bool{}, tb: tb, subService: subs, payService: pay, userRepo: users, serverRepo: servers, adminIDs: cfg.AdminIDs,
+	return &Bot{media: newBannerStore(), refreshing: map[messageKey]bool{}, tb: tb, subService: subs, payService: pay, userRepo: users, serverRepo: servers, adminIDs: cfg.AdminIDs,
 		username: username, brand: tb.Me.FirstName, support: cfg.SupportURL, defaultPrice: price, defaultDurationDays: cfg.DefaultSubDurationDays, traffic: cfg.DefaultSubTrafficGB, waitingForServer: map[int64]bool{}}, nil
 }
 
@@ -142,7 +142,6 @@ func (b *Bot) start(c telebot.Context) error {
 	return b.navigate(c, "home")
 }
 
-func notice(text string) screen { return screen{Text: text, Rows: []row{{home()}}} }
 func (b *Bot) navigate(c telebot.Context, data string) error {
 	ctx, user := botContext(c), c.Sender().ID
 	if c.Callback() != nil && !strings.HasPrefix(data, "check:") {
@@ -190,7 +189,7 @@ func (b *Bot) navigate(c telebot.Context, data string) error {
 		}
 		p, err := b.payService.CheckoutPlan(ctx, user, provider, t, b.returnLink)
 		if err != nil {
-			return b.show(c, screen{Text: "Не удалось создать счёт. Выберите способ оплаты ещё раз.", Rows: []row{{back("plan:" + raw), home()}}})
+			return b.show(c, checkoutError(raw))
 		}
 		return b.displayInvoice(c, p, model.Awaiting)
 	case "check":
@@ -288,45 +287,6 @@ func (b *Bot) PaymentReceived(ctx context.Context, p model.Payment) func() {
 }
 
 func (b *Bot) show(c telebot.Context, s screen) error { _, err := b.render(c, s); return err }
-func (b *Bot) render(c telebot.Context, s screen) (int, error) {
-	id := 0
-	if c.Callback() != nil && c.Message() != nil {
-		id = c.Message().ID
-	}
-	return b.deliver(c.Sender().ID, id, s, true)
-}
-
-func (b *Bot) deliver(user int64, id int, s screen, fallback bool) (int, error) {
-	method := "sendMessage"
-	req := map[string]any{"chat_id": user, "text": s.Text, "parse_mode": "HTML", "disable_web_page_preview": true, "reply_markup": map[string]any{"inline_keyboard": s.Rows}}
-	if id > 0 {
-		method = "editMessageText"
-		req["message_id"] = id
-	}
-	data, err := b.tb.Raw(method, req)
-	if err != nil {
-		if errors.Is(err, telebot.ErrMessageNotModified) || errors.Is(err, telebot.ErrSameMessageContent) || strings.Contains(err.Error(), "message is not modified") {
-			return id, nil
-		}
-		if id > 0 && fallback {
-			return b.deliver(user, 0, s, false)
-		}
-		return 0, err
-	}
-	if id > 0 {
-		return id, nil
-	}
-	var response struct {
-		Result struct {
-			ID int `json:"message_id"`
-		} `json:"result"`
-	}
-	if err := json.Unmarshal(data, &response); err != nil {
-		return 0, err
-	}
-	return response.Result.ID, nil
-}
-
 func botContext(c telebot.Context) context.Context {
 	if ctx, ok := c.Get("context").(context.Context); ok && ctx != nil {
 		return ctx

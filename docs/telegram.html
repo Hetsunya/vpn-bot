@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OBHOD VPN · Экраны Telegram</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#0b1521;color:#eef6ff;font:15px/1.35 "Segoe UI",Arial,sans-serif;--width:308px;--btn:#263b50;--card:#1b2c3d;--quote:#18394c;--accent:#69ddea;--muted:#9bb4c9}
+body.desktop{--width:438px;font-size:16px}
+body.light{background:#e2edf1;color:#152637;--btn:#bfd4df;--card:white;--quote:#e2f5fc;--accent:#097899;--muted:#42647b}
+header{margin:28px auto;max-width:980px;padding:0 20px;text-align:center}
+h1{font-size:23px;margin:0}h1 span{color:var(--accent)}
+p{color:var(--muted);margin:7px 0 16px}
+label{margin:0 8px;cursor:pointer;white-space:nowrap}input{accent-color:#00b6dc}
+main{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,var(--width)),var(--width)));align-items:start;gap:26px 20px;justify-content:center;padding:0 10px 24px;max-width:calc(var(--width) * 3 + 60px);margin:auto}
+article{min-width:0}
+h2{font-size:12px;font-weight:600;letter-spacing:1.35px;text-transform:uppercase;color:var(--muted);margin:0 0 9px}
+section{background:var(--card);border-radius:14px 14px 6px 6px;overflow:hidden;box-shadow:0 2px 6px #0001}
+img{display:block;width:100%;height:auto}
+.caption{padding:10px 12px 12px;white-space:pre-wrap;overflow-wrap:anywhere}
+pre{font: .9em/1.35 Consolas,monospace;white-space:pre-wrap;background:var(--quote);padding:8px;border-radius:6px;margin:0}
+code{font: .92em/1.32 Consolas,monospace;color:var(--accent)}
+blockquote[expandable]{cursor:pointer}
+blockquote[expandable]:not(.open){max-height:5.7em;overflow:hidden;position:relative}
+blockquote[expandable]:not(.open)::after{content:'⌄';position:absolute;bottom:0;right:0;background:var(--quote);padding:0 6px}
+blockquote{margin:0;background:var(--quote);padding:6px 9px;border-radius:4px 8px 8px 4px;border-left:3px solid var(--accent)}
+i{color:var(--muted)}
+.row{display:flex;gap:4px;margin-top:4px}
+.key{flex:1;min-width:0;font:600 14px/40px "Segoe UI",Arial,sans-serif;position:relative;text-align:center;white-space:nowrap;background:var(--btn);border-radius:6px;padding:0 7px;text-overflow:ellipsis;overflow:hidden}
+.primary{background:#187dc6;color:white}
+.key span{position:absolute;right:5px;top:3px;font:12px/1 "Segoe UI Symbol",sans-serif;opacity:.85}
+</style>
+<header><h1>OBHOD <span>VPN</span> · Экраны Telegram</h1>
+<p>Макеты на тестовых данных. Кнопки неактивны. Внешний вид зависит от клиента Telegram.</p>
+<label><input name="width" type="radio" checked onchange="document.body.classList.remove('desktop')"> Телефон</label>
+<label><input name="width" type="radio" onchange="document.body.classList.add('desktop')"> Компьютер</label>
+<label><input type="checkbox" onchange="document.body.classList.toggle('light',this.checked)"> Светлая тема</label>
+</header>
+<main></main>
+<script src="telegram-screens.js"></script>
+<script>
+function add(parent,tag,cls,text){
+ const node=document.createElement(tag)
+ node.className=cls||""
+ if(text) node.textContent=text
+ parent.append(node)
+ return node
+}
+screens.forEach(({Name,View},i)=>{
+ const frame=add(document.querySelector("main"),"article")
+ add(frame,"h2","",String(i+1).padStart(2,"0")+"   /   "+Name)
+ const msg=add(frame,"section")
+ if(View.Banner)add(msg,"img").src="../assets/bot/"+View.Banner+".png"
+ const text=add(msg,"div","caption")
+ text.innerHTML=View.Text.replaceAll("</blockquote>\n\n","</blockquote>\n")
+ text.querySelectorAll("blockquote[expandable]").forEach(el=>el.onclick=()=>el.classList.toggle("open"))
+ View.Rows.forEach(keys=>{
+  const row=add(frame,"div","row")
+  keys.forEach(key=>{
+   const el=add(row,"div","key "+(key.style||""),key.text)
+   if(key.url||key.copy_text)add(el,"span","",key.url?"↗":"⧉")
+  })
+ })
+})
+</script>
+</html>

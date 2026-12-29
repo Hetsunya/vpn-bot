@@ -37,7 +37,7 @@ On a confirmed payment the database transaction creates or extends the entitleme
 
 ## Checkout and Telegram navigation
 
-Use a private chat with the bot. `/start` opens the main menu. Choose **Выбрать тариф** (or **Продлить подписку**), then a term, a payment method and **Оплатить**. The offered terms use multiples of `DEFAULT_SUB_DURATION_DAYS`. Prices use decimal arithmetic and the configured base price with the displayed term discounts. The tariff covers every active node.
+Use a private chat with the bot. `/start` opens the main menu. Choose **Выбрать тариф** (or **Продлить** for an existing subscription), then a term, a payment method and **Оплатить**. The offered terms use multiples of `DEFAULT_SUB_DURATION_DAYS`. Prices use decimal arithmetic and the configured base price with the displayed term discounts. The tariff covers every active node.
 
 ```mermaid
 sequenceDiagram
@@ -76,6 +76,29 @@ sequenceDiagram
 - Only the transaction winner attempts a proactive receipt. It edits the tracked invoice when possible and updates the receipt after provisioning. Telegram delivery is best effort. If a send fails or the process stops after commit, open **Моя подписка**. The worker retries node setup hourly. **Обновить** reads the latest saved state. It does not charge the buyer or trigger another extension.
 - The bot escapes dynamic HTML, uses UTC dates, acknowledges callback queries, edits the current screen and falls back to a new message if editing fails. Unchanged edits are ignored. Use **Назад** or **Главное меню** to navigate. Old buttons can be replaced by sending `/start`. Admin actions require an ID in `ADMIN_IDS`.
 - **Серверы** displays active node names and the user's provisioned access. It does not measure live connectivity. **Моя подписка** shows remaining time, traffic limit per node and a single URL once at least one node is usable. The [Telegram copy button](https://core.telegram.org/bots/api#copytextbutton) is included for URLs up to 256 characters. The URL is also selectable as text.
+
+### Checking the Telegram design
+
+Open [the local gallery](docs/telegram.html) from a checkout to compare 30 sample states. You can switch widths and themes and expand long links. The buttons are inert. The [phone](docs/telegram-mobile.png) and [desktop](docs/telegram-desktop.png) images show the six main layouts. These examples use synthetic data and approximate Telegram rendering. The client controls text size, button appearance and theme.
+
+The bot embeds six PNG headers from `assets/bot` during the Go build. No static server or extra volume is needed. Rebuild after replacing an image. Telegram file IDs are cached per process. Navigation uses [media or caption edits](https://core.telegram.org/bots/api#editmessagemedia) depending on the current photo. Failed photo delivery and oversized captions fall back to formatted text. A text replacement for a photo can require a new message. Receipt updates only edit an existing message. For an oversized receipt the **Открыть ссылку** button opens the full subscription details. URLs longer than the copy button limit are shown in expandable quotes.
+
+Run these checks in a test bot on both Telegram Desktop and a phone.
+
+1. Follow the [local checkout setup](#local-checkout-test-without-a-public-webhook). Use one polling process. Send `/start` with an unsubscribed account, open **Выбрать тариф**, select a term, then press **Назад** and **Главное меню**. Check the headers and ensure regular navigation edits the same message.
+2. Visit **Серверы**, **Как подключиться** and **Моя подписка**. Compare active and inactive accounts. Check that long names wrap, a working subscription URL copies in full and repeated **Обновить** taps leave one screen. Inspect both dark and light themes.
+3. On testnet, open an invoice and tap **Проверить оплату** before payment. After payment, verify the invoice changes and one receipt updates with the current access state. With isolated test nodes, check one unavailable and one working node. Confirm the working location remains usable.
+4. With an admin test account, open `/admin`, view statistics, open the server form and cancel. Verify that an ordinary account cannot open the controls.
+5. For deterministic failure cases run `go test -count=1 ./internal/bot -run 'TestPhotoFailureAndLongURLFallback|TestMediaNavigationAndCache|TestConcurrentUploadsAndStaleFileID'`. Inspect gallery examples 19–21 for long links and text fallback. No payment or production outage is needed.
+
+After changing a template, update the sample data and reopen the gallery in PowerShell.
+
+```powershell
+$env:UPDATE_BOT_PREVIEW = '1'
+go test -count=1 ./internal/bot -run TestScreenGallery
+Remove-Item Env:UPDATE_BOT_PREVIEW
+Invoke-Item .\docs\telegram.html
+```
 
 ### Adding a payment method
 
@@ -124,7 +147,7 @@ Use an absolute HTTP(S) base URL without credentials, query or fragment. Localho
 
 | Setting | Behavior |
 | --- | --- |
-| `BOT_USERNAME` | Optional. Defaults to Telegram's `getMe` username. An explicit value, with or without `@`, must match. The displayed brand uses the bot's Telegram display name. |
+| `BOT_USERNAME` | Optional. Defaults to Telegram's `getMe` username. An explicit value, with or without `@`, must match. The banners show OBHOD VPN. The menu also shows the Telegram display name if it differs. |
 | `SUPPORT_URL` | Optional HTTPS link, for example `https://t.me/your_support`. Leave empty to hide support. |
 | `CRYPTO_ENABLED` | Defaults to `true`. When false, removes this method, its verification and its webhook. Settle outstanding invoices before disabling it. With no methods the bot still serves existing subscriptions. |
 | `CRYPTO_API_URL`, `CRYPTO_API_TOKEN` | Required when enabled. Use a matching app token and API host. The example uses the **live** host. |
