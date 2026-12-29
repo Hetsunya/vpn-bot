@@ -24,9 +24,7 @@ import (
 
 type testUsers struct{ repository.UserRepo }
 
-func (testUsers) GetByTgID(_ context.Context, id int64) (*model.User, error) {
-	return &model.User{TgID: id}, nil
-}
+func (testUsers) Create(context.Context, *model.User) error { return nil }
 
 type testInvoices struct {
 	service.PaymentRepository
@@ -177,12 +175,45 @@ func TestReceiptEditsInvoiceAndOneNotification(t *testing.T) {
 		t.Fatal(err)
 	}
 	b := Bot{tb: tb, subService: receiptAccess{}, refreshing: map[messageKey]bool{}}
-	refresh := b.PaymentReceived(context.Background(), model.Payment{UserTgID: 42, MessageID: 17})
+	refresh, _, _ := b.PaymentReceived(context.Background(), model.Payment{UserTgID: 42, MessageID: 17})
 	if refresh == nil {
 		t.Fatal("failed delivery")
 	}
 	refresh()
 	if count.Load() != 3 || len(b.refreshing) != 0 {
 		t.Fatal("receipt did not complete")
+	}
+}
+func TestReadinessAndSubscriptionGuard(t *testing.T) {
+	reg, err := payment.NewRegistry()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws := NewWebhookServer(":0", nil, reg, &service.SubscriptionService{})
+	get := func(path string) *httptest.ResponseRecorder {
+		out := httptest.NewRecorder()
+		ws.server.Handler.ServeHTTP(out, httptest.NewRequest(http.MethodGet, path, nil))
+		return out
+	}
+	if get("/healthz").Code != 503 {
+		t.Fatal("ready without probe")
+	}
+	ws.Ready = func(ctx context.Context) error {
+		if _, ok := ctx.Deadline(); !ok {
+			t.Fatal("unbounded database ping")
+		}
+		return nil
+	}
+	if get("/healthz").Code != 204 {
+		t.Fatal("unhealthy")
+	}
+	if out := get("/subscription/invalid"); out.Code != 404 || out.Header().Get("Cache-Control") != "no-store" {
+		t.Fatal("unguarded token")
+	}
+	for range cap(ws.slots) {
+		ws.slots <- struct{}{}
+	}
+	if get("/subscription/"+uuid.NewString()).Code != 429 {
+		t.Fatal("ignored concurrency bound")
 	}
 }

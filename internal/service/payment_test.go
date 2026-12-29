@@ -100,7 +100,7 @@ type fakeSubscriptions struct {
 func (f *fakeSubscriptions) PrepareSubscription(_ context.Context, user int64, days int) (*model.Subscription, error) {
 	return &model.Subscription{UserTgID: user, TariffDays: days}, nil
 }
-func (f *fakeSubscriptions) SyncPaymentSubscription(_ context.Context, _ *model.Subscription, _ bool) error {
+func (f *fakeSubscriptions) SyncPaymentSubscription(_ context.Context, _ *model.Subscription) error {
 	f.calls.Add(1)
 	return f.err
 }

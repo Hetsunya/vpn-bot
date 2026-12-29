@@ -127,10 +127,6 @@ func (c *Client) Create(ctx context.Context, r payment.Request) (payment.Invoice
 	return payment.Invoice{ID: strconv.FormatInt(inv.InvoiceID, 10), URL: inv.PayURL, ExpiresAt: inv.Expiration}, nil
 }
 
-func (c *Client) GetInvoice(invoiceID int64) (*Invoice, error) {
-	return c.GetInvoiceContext(context.Background(), invoiceID)
-}
-
 func (c *Client) GetInvoiceContext(ctx context.Context, invoiceID int64) (*Invoice, error) {
 	path := "/getInvoices?invoice_ids=" + url.QueryEscape(strconv.FormatInt(invoiceID, 10))
 	var response struct {
@@ -143,7 +139,7 @@ func (c *Client) GetInvoiceContext(ctx context.Context, invoiceID int64) (*Invoi
 		return nil, fmt.Errorf("get invoice: %w", err)
 	}
 	if !response.OK {
-		return nil, fmt.Errorf("get invoice: API error %d: %s", response.ErrorCode, response.Error)
+		return nil, fmt.Errorf("get invoice: API error %d", response.ErrorCode)
 	}
 
 	items, err := decodeInvoiceItems(response.Result)
@@ -173,11 +169,11 @@ func (c *Client) doJSON(ctx context.Context, method, path string, body []byte, d
 	if err != nil {
 		return fmt.Errorf("send request: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
 		return fmt.Errorf("provider HTTP status %d", resp.StatusCode)
 	}
-	if err := json.NewDecoder(resp.Body).Decode(destination); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(destination); err != nil {
 		return fmt.Errorf("decode response: %w", err)
 	}
 	return nil

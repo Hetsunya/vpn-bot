@@ -1,12 +1,15 @@
 package config
 
 import (
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -16,18 +19,18 @@ import (
 )
 
 type Config struct {
-	BOTtoken                string
-	BOTName                 string
-	BotUsername, SupportURL string
-	CryptoEnabled           bool
-	AdminIDs                []int64
+	BotToken                   string
+	PanelKey, PreviousPanelKey []byte
+	Profiles                   map[string]PanelProfile
+	BotUsername, SupportURL    string
+	CryptoEnabled              bool
+	AdminIDs                   []int64
 
 	DefaultSubPrice        string
 	DefaultSubDurationDays int
 	DefaultSubTrafficGB    int64
 	WebhookAddr            string
 	PublicBaseURL          string
-	PanelSubPort           int
 
 	DBHost     string
 	DBPort     string
@@ -93,14 +96,40 @@ func parse(values map[string]string, lookup func(string) (string, bool)) (*Confi
 		return fallback
 	}
 	days, err := strconv.Atoi(defaulted("DEFAULT_SUB_DURATION_DAYS", "30"))
-	if err != nil || days <= 0 {
+	if err != nil || days <= 0 || days > 36500 {
 		return nil, errors.New("invalid DEFAULT_SUB_DURATION_DAYS")
 	}
 	traffic, err := strconv.ParseInt(defaulted("DEFAULT_SUB_TRAFFIC_GB", "0"), 10, 64)
-	if err != nil || traffic < 0 {
+	if err != nil || traffic < 0 || traffic > 8589934591 {
 		return nil, errors.New("invalid DEFAULT_SUB_TRAFFIC_GB")
 	}
-	panelPort, _ := strconv.Atoi(defaulted("PANEL_SUB_PORT", "2096"))
+	key, err := loadKey(get("PANEL_KEY"), "PANEL_KEY")
+	if err != nil {
+		return nil, err
+	}
+	previous, err := loadKey(get("PANEL_PREVIOUS_KEY"), "PANEL_PREVIOUS_KEY")
+	if err != nil {
+		return nil, err
+	}
+	var profiles map[string]PanelProfile
+	if path := get("PANEL_PROFILES_FILE"); path != "" {
+		if len(key) == 0 {
+			return nil, errors.New("PANEL_KEY required with PANEL_PROFILES_FILE")
+		}
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(Root(), path)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil || json.Unmarshal(data, &profiles) != nil {
+			return nil, errors.New("cannot read PANEL_PROFILES_FILE as JSON")
+		}
+		validName := regexp.MustCompile("^[a-zA-Z0-9_-]{1,64}$")
+		for name, p := range profiles {
+			if !validName.MatchString(name) || !secureEndpoint(p.URL) || p.Username == "" || p.Password == "" {
+				return nil, errors.New("invalid panel profile in PANEL_PROFILES_FILE")
+			}
+		}
+	}
 	adminIDs, err := parseAdminIDs(get("ADMIN_IDS"))
 	if err != nil {
 		return nil, errors.New("invalid ADMIN_IDS")
@@ -111,19 +140,20 @@ func parse(values map[string]string, lookup func(string) (string, bool)) (*Confi
 		return nil, errors.New("invalid CRYPTO_ENABLED")
 	}
 	config := Config{
-		CryptoEnabled: enabled,
-		BotUsername:   strings.TrimPrefix(get("BOT_USERNAME"), "@"),
-		SupportURL:    get("SUPPORT_URL"),
-		BOTtoken:      get("BOT_TOKEN"),
-		BOTName:       get("BOT_NAME"),
-		AdminIDs:      adminIDs,
+		CryptoEnabled:    enabled,
+		BotUsername:      strings.TrimPrefix(get("BOT_USERNAME"), "@"),
+		SupportURL:       get("SUPPORT_URL"),
+		BotToken:         get("BOT_TOKEN"),
+		PanelKey:         key,
+		PreviousPanelKey: previous,
+		Profiles:         profiles,
+		AdminIDs:         adminIDs,
 
 		DefaultSubPrice:        get("DEFAULT_SUB_PRICE"),
 		DefaultSubDurationDays: days,
 		DefaultSubTrafficGB:    traffic,
 		WebhookAddr:            defaulted("WEBHOOK_ADDR", ":8080"),
 		PublicBaseURL:          strings.TrimRight(get("PUBLIC_BASE_URL"), "/"),
-		PanelSubPort:           panelPort,
 
 		DBHost:     get("DB_HOST"),
 		DBPort:     get("DB_PORT"),
@@ -144,7 +174,7 @@ func parse(values map[string]string, lookup func(string) (string, bool)) (*Confi
 
 func (c Config) Validate() error {
 	missing := []string{}
-	for _, p := range []struct{ k, v string }{{"BOT_TOKEN", c.BOTtoken}, {"DB_HOST", c.DBHost}, {"DB_PORT", c.DBPort}, {"DB_USER", c.DBUser}, {"DB_PASSWORD", c.DBPassword}, {"DB_NAME", c.DBName}, {"DEFAULT_SUB_PRICE", c.DefaultSubPrice}, {"PUBLIC_BASE_URL", c.PublicBaseURL}} {
+	for _, p := range []struct{ k, v string }{{"BOT_TOKEN", c.BotToken}, {"DB_HOST", c.DBHost}, {"DB_PORT", c.DBPort}, {"DB_USER", c.DBUser}, {"DB_PASSWORD", c.DBPassword}, {"DB_NAME", c.DBName}, {"DEFAULT_SUB_PRICE", c.DefaultSubPrice}, {"PUBLIC_BASE_URL", c.PublicBaseURL}} {
 		if strings.TrimSpace(p.v) == "" {
 			missing = append(missing, p.k)
 		}
@@ -169,14 +199,22 @@ func (c Config) Validate() error {
 	if c.SupportURL != "" && (!httpURL(c.SupportURL) || !strings.HasPrefix(c.SupportURL, "https://")) {
 		return errors.New("invalid SUPPORT_URL")
 	}
-	if c.CryptoEnabled && !httpURL(c.CryptoAPIURL) {
+	if c.CryptoEnabled && !secureEndpoint(c.CryptoAPIURL) {
 		return errors.New("invalid CRYPTO_API_URL")
+	}
+	switch c.DBSSLMode {
+	case "", "disable", "allow", "prefer", "require", "verify-ca", "verify-full":
+	default:
+		return errors.New("invalid DB_SSL_MODE")
 	}
 	if !portOK(c.DBPort) {
 		return errors.New("invalid DB_PORT")
 	}
 	if strings.ContainsAny(c.DBHost, " /@?#\t\n") {
 		return errors.New("invalid DB_HOST")
+	}
+	if !regexp.MustCompile("^[0-9]{1,9}([.][0-9]{1,2})?$").MatchString(c.DefaultSubPrice) {
+		return errors.New("invalid DEFAULT_SUB_PRICE")
 	}
 	if price, err := decimal.NewFromString(c.DefaultSubPrice); err != nil || !price.IsPositive() {
 		return errors.New("invalid DEFAULT_SUB_PRICE")
@@ -212,8 +250,8 @@ func parseAdminIDs(value string) ([]int64, error) {
 	ids := make([]int64, 0, len(parts))
 	for _, part := range parts {
 		id, err := strconv.ParseInt(strings.TrimSpace(part), 10, 64)
-		if err != nil {
-			return nil, fmt.Errorf("parse ADMIN_IDS: %w", err)
+		if err != nil || id <= 0 {
+			return nil, errors.New("invalid ADMIN_IDS")
 		}
 		ids = append(ids, id)
 	}
@@ -229,7 +267,29 @@ func (c Config) DatabaseDSN() string {
 		Path:   c.DBName,
 	}
 	query := u.Query()
-	query.Set("sslmode", c.DBSSLMode)
+	if c.DBSSLMode != "" {
+		query.Set("sslmode", c.DBSSLMode)
+	}
 	u.RawQuery = query.Encode()
 	return u.String()
+}
+
+type PanelProfile struct{ URL, Username, Password string }
+
+func loadKey(value, name string) ([]byte, error) {
+	if value == "" {
+		return nil, nil
+	}
+	key, err := base64.StdEncoding.Strict().DecodeString(value)
+	if err != nil || len(key) != 32 {
+		return nil, fmt.Errorf("%s must be a base64-encoded random 32-byte key", name)
+	}
+	return key, nil
+}
+func secureEndpoint(raw string) bool {
+	if !httpURL(raw) {
+		return false
+	}
+	u, _ := url.Parse(raw)
+	return u.Scheme == "https" || u.Hostname() == "localhost" || net.ParseIP(u.Hostname()).IsLoopback()
 }

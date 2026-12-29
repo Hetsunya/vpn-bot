@@ -30,7 +30,7 @@ type AtomicPaymentRepository interface {
 }
 type PaymentSubscriptionSyncer interface {
 	PrepareSubscription(context.Context, int64, int) (*model.Subscription, error)
-	SyncPaymentSubscription(context.Context, *model.Subscription, bool) error
+	SyncPaymentSubscription(context.Context, *model.Subscription) error
 }
 type PaymentService struct {
 	payments      PaymentRepository
@@ -43,7 +43,7 @@ func NewPaymentService(repo PaymentRepository, subs PaymentSubscriptionSyncer, p
 	return &PaymentService{payments: repo, subscriptions: subs, providers: providers}
 }
 
-// The transaction winner sends one receipt. Its returned function may refresh
+// The transaction winner may claim the queued receipt. Its returned function may refresh
 // that same message after the panel calls finish.
 func (s *PaymentService) SetPaymentSuccessHandler(f func(context.Context, model.Payment) func()) {
 	s.notify = f
@@ -185,7 +185,7 @@ func (s *PaymentService) verify(ctx context.Context, p *model.Payment) (PaymentR
 		refresh = s.notify(delivery, *p)
 		result.Notified = refresh != nil
 	}
-	syncErr := s.subscriptions.SyncPaymentSubscription(delivery, &app.Subscription, app.CreateClient)
+	syncErr := s.subscriptions.SyncPaymentSubscription(delivery, &app.Subscription)
 	if err := repo.MarkAccessSync(delivery, app.PaymentID, syncErr); err != nil {
 		log.Print("Unable to record subscription sync status")
 	}

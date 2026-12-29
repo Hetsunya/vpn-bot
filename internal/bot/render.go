@@ -75,8 +75,12 @@ func (b *Bot) present(user int64, id int, photo *telebot.Photo, s screen, fallba
 		if err == nil {
 			return result, nil
 		}
-		if unchanged(err) {
+		if unchanged(err) && id > 0 {
 			return id, nil
+		}
+		// A transport failure may follow a successful send. Never send a second receipt.
+		if id == 0 && !fallback {
+			return 0, err
 		}
 	}
 	// Telegram can add media to a text message but can't remove an existing
@@ -126,9 +130,17 @@ func unchanged(err error) bool {
 	return err != nil && (errors.Is(err, telebot.ErrMessageNotModified) || errors.Is(err, telebot.ErrSameMessageContent) || strings.Contains(err.Error(), "message is not modified"))
 }
 
+type retryAfter int
+
+func (retryAfter) Error() string { return "Telegram rate limit" }
+
 func telegramMessage(data []byte) (telebot.Message, error) {
 	var response struct {
-		OK          bool            `json:"ok"`
+		OK         bool `json:"ok"`
+		ErrorCode  int  `json:"error_code"`
+		Parameters struct {
+			Retry int `json:"retry_after"`
+		} `json:"parameters"`
 		Description string          `json:"description"`
 		Result      telebot.Message `json:"result"`
 	}
@@ -136,7 +148,10 @@ func telegramMessage(data []byte) (telebot.Message, error) {
 		return telebot.Message{}, err
 	}
 	if !response.OK {
-		return telebot.Message{}, errors.New(response.Description)
+		if response.ErrorCode == 429 {
+			return telebot.Message{}, retryAfter(response.Parameters.Retry)
+		}
+		return telebot.Message{}, telebot.NewError(response.ErrorCode, response.Description)
 	}
 	if response.Result.ID == 0 {
 		return telebot.Message{}, errors.New("missing Telegram message ID")
@@ -249,9 +264,9 @@ func (b *Bot) upload(method string, fields map[string]any, name string) (telebot
 	endpoint := fmt.Sprintf("%s/bot%s/%s", b.tb.URL, b.tb.Token, method)
 	resp, err := b.media.client.Post(endpoint, writer.FormDataContentType(), &buf)
 	if err != nil {
-		return empty, errors.New("Telegram upload failed")
+		return empty, errors.New("cannot upload Telegram media")
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
 		return empty, err

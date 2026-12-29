@@ -18,6 +18,7 @@ import (
 	"vpn-bot/internal/model"
 	"vpn-bot/internal/payment"
 	"vpn-bot/internal/repository"
+	"vpn-bot/internal/worker"
 )
 
 func TestCheckoutToUnifiedAccess(t *testing.T) {
@@ -51,8 +52,8 @@ func TestCheckoutToUnifiedAccess(t *testing.T) {
 		t.Fatal(err)
 	}
 	repo := repository.NewPaymentRepo(db)
-	servers := repository.NewServerRepo(db)
-	subs := NewSubscriptionService(repository.NewSubRepo(db), servers, nil, 2096, 0, repository.NewNodeClientRepo(db))
+	servers := repository.NewServerRepo(db, make([]byte, 32))
+	subs := NewSubscriptionService(repository.NewSubRepo(db), servers, 0, repository.NewNodeClientRepo(db))
 	subs.SetPublicURL("https://example.org")
 	subs.SetPanelFactory(func(s model.Server) PanelClient { return provisionPanel{fail: s.ID == 2} })
 	one := &mockProvider{method: payment.Method{ID: "first", Name: "First", Currency: "EUR"}}
@@ -63,7 +64,8 @@ func TestCheckoutToUnifiedAccess(t *testing.T) {
 	}
 	pay := NewPaymentService(repo, subs, reg)
 	var sent atomic.Int32
-	pay.SetPaymentSuccessHandler(func(context.Context, model.Payment) func() { sent.Add(1); return func() {} })
+	receipts := worker.Receipts{Store: repository.ReceiptStore{DB: db}, Payments: repo, Send: func(context.Context, model.Payment) (func(), string, int) { sent.Add(1); return func() {}, "sent", 0 }}
+	pay.SetPaymentSuccessHandler(receipts.Notify)
 	var wg sync.WaitGroup
 	ids := make(chan string, 8)
 	for range cap(ids) {
@@ -141,6 +143,12 @@ func TestCheckoutToUnifiedAccess(t *testing.T) {
 		t.Fatalf("unified link: %v, configs=%d", err, len(items))
 	}
 	subs.SetPanelFactory(func(model.Server) PanelClient { return provisionPanel{} })
+	if count, err := subs.ReconcilePending(ctx, 100); err != nil || count != 0 {
+		t.Fatal("backoff ignored", err)
+	}
+	if _, err := db.Exec(ctx, "UPDATE node_clients SET next_sync_at=now() WHERE status='retry'"); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := subs.ReconcilePending(ctx, 100); err != nil {
 		t.Fatal(err)
 	}
@@ -153,5 +161,49 @@ func TestCheckoutToUnifiedAccess(t *testing.T) {
 	}
 	if items, err := subs.UnifiedConfigurations(ctx, token); err != nil || len(items) != 1 || strings.Contains(items[0], "#One") {
 		t.Fatal("disabled node visible")
+	}
+
+	if err := servers.Create(ctx, &model.Server{Name: "Three", IsActive: true, InboundIDs: []int{1}, PanelURL: "https://third.example"}); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := subs.SyncActiveSubscriptions(ctx); err != nil || n != 1 {
+		t.Fatal("new node not queued", n, err)
+	}
+	if n, err := subs.SyncActiveSubscriptions(ctx); err != nil || n != 0 {
+		t.Fatal("duplicate scheduling", n, err)
+	}
+	if n, err := subs.ReconcilePending(ctx, 100); err != nil || n != 1 {
+		t.Fatal("new node sync", n, err)
+	}
+	var synced bool
+	if err := db.QueryRow(ctx, "SELECT bool_and(sync_status='synced') FROM payment_applications").Scan(&synced); err != nil || !synced {
+		t.Fatal("stale retry state", err)
+	}
+	if _, err := db.Exec(ctx, "UPDATE subscriptions SET expires_at=now()-interval '1 minute'"); err != nil {
+		t.Fatal(err)
+	}
+	if count, err := subs.DisableExpiredSubscriptions(ctx); err != nil || count != 1 {
+		t.Fatal("expiry", err)
+	}
+	if _, err := subs.UnifiedConfigurations(ctx, token); err == nil {
+		t.Fatal("expired subscription still available")
+	}
+	broken := &panelStub{lookup: context.DeadlineExceeded}
+	good := &panelStub{}
+	subs.SetPanelFactory(func(s model.Server) PanelClient {
+		if s.ID == 1 {
+			return broken
+		}
+		return good
+	})
+	if count, err := subs.ReconcilePending(ctx, 100); err == nil || count != 2 || good.deletes != 2 {
+		t.Fatal("one failed revoke blocked batch", err)
+	}
+	if _, err := db.Exec(ctx, "UPDATE node_clients SET next_sync_at=now() WHERE status='revoking'"); err != nil {
+		t.Fatal(err)
+	}
+	broken.lookup = nil
+	if count, err := subs.ReconcilePending(ctx, 100); err != nil || count != 1 || broken.deletes != 1 {
+		t.Fatal("revocation retry", err)
 	}
 }

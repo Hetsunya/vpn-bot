@@ -1,7 +1,11 @@
-.git
-.env
-*.md
-bin
-tmp
-*.test
-**/.DS_Store
+# Build inputs only. Keep local credentials, test fixtures and dumps out.
+**
+!go.mod
+!go.sum
+!cmd/**/*.go
+!internal/**/*.go
+!internal/migrate/legacy.txt
+!assets/bot/embed.go
+!assets/bot/*.png
+!migrations/*.up.sql
+**/*_test.go

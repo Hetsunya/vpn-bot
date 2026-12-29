@@ -25,19 +25,10 @@ func TestPaymentApplicationPostgres(t *testing.T) {
 		t.Skip("set TEST_POSTGRES_DSN to run PostgreSQL integration tests")
 	}
 	ctx := context.Background()
-	root, err := pgxpool.New(ctx, dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer root.Close()
-	if _, err = root.Exec(ctx, "CREATE EXTENSION IF NOT EXISTS pgcrypto"); err != nil {
-		t.Fatal(err)
-	}
-
-	t.Run("fresh schema applies every migration", func(t *testing.T) { _, cleanup := integrationPool(t, ctx, dsn, 6); cleanup() })
+	t.Run("fresh schema applies every migration", func(t *testing.T) { _, cleanup := integrationPool(t, ctx, dsn, 7); cleanup() })
 	t.Run("upgrade from migration 2", func(t *testing.T) { _, cleanup := integrationPool(t, ctx, dsn, 2); cleanup() })
 	t.Run("legacy claim and release", func(t *testing.T) {
-		pool, cleanup := integrationPool(t, ctx, dsn, 6)
+		pool, cleanup := integrationPool(t, ctx, dsn, 7)
 		defer cleanup()
 		repo := NewPaymentRepo(pool)
 		seedUser(t, ctx, pool, 1)
@@ -63,7 +54,7 @@ func TestPaymentApplicationPostgres(t *testing.T) {
 		}
 	})
 	t.Run("application semantics", func(t *testing.T) {
-		pool, cleanup := integrationPool(t, ctx, dsn, 6)
+		pool, cleanup := integrationPool(t, ctx, dsn, 7)
 		defer cleanup()
 		repo := NewPaymentRepo(pool)
 		base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -86,7 +77,7 @@ func TestPaymentApplicationPostgres(t *testing.T) {
 		}
 	})
 	t.Run("concurrent handlers apply once", func(t *testing.T) {
-		pool, cleanup := integrationPool(t, ctx, dsn, 6)
+		pool, cleanup := integrationPool(t, ctx, dsn, 7)
 		defer cleanup()
 		repo := NewPaymentRepo(pool)
 		base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -114,7 +105,7 @@ func TestPaymentApplicationPostgres(t *testing.T) {
 		}
 	})
 	t.Run("different payments preserve remaining time", func(t *testing.T) {
-		pool, cleanup := integrationPool(t, ctx, dsn, 6)
+		pool, cleanup := integrationPool(t, ctx, dsn, 7)
 		defer cleanup()
 		repo := NewPaymentRepo(pool)
 		base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -131,7 +122,7 @@ func TestPaymentApplicationPostgres(t *testing.T) {
 		}
 	})
 	t.Run("rollback and retryable sync", func(t *testing.T) {
-		pool, cleanup := integrationPool(t, ctx, dsn, 6)
+		pool, cleanup := integrationPool(t, ctx, dsn, 7)
 		defer cleanup()
 		repo := NewPaymentRepo(pool)
 		base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -185,29 +176,25 @@ func integrationPool(t *testing.T, ctx context.Context, dsn string, through int)
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg.ConnConfig.RuntimeParams["search_path"] = schema + ",public"
+	cfg.ConnConfig.RuntimeParams["search_path"] = schema
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for i := 1; i <= through; i++ {
-		b, err := os.ReadFile(filepath.Join("..", "..", "migrations", fmt.Sprintf("%05d_%s.up.sql", i, map[int]string{1: "init_schema", 2: "native_subscriptions", 3: "payment_idempotency", 4: "payment_applications", 5: "unified_subscriptions", 6: "payment_checkout"}[i])))
+	files, err := filepath.Glob("../../migrations/*.up.sql")
+	if err != nil || len(files) < through {
+		t.Fatalf("missing migrations: %v", err)
+	}
+	for i, path := range files {
+		if i >= through && through != 2 {
+			break
+		}
+		sql, err := os.ReadFile(path)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err = pool.Exec(ctx, string(b)); err != nil {
-			t.Fatalf("migration %d: %v", i, err)
-		}
-	}
-	if through == 2 {
-		for i := 3; i <= 6; i++ {
-			b, err := os.ReadFile(filepath.Join("..", "..", "migrations", fmt.Sprintf("%05d_%s.up.sql", i, map[int]string{3: "payment_idempotency", 4: "payment_applications", 5: "unified_subscriptions", 6: "payment_checkout"}[i])))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err = pool.Exec(ctx, string(b)); err != nil {
-				t.Fatalf("upgrade %d: %v", i, err)
-			}
+		if _, err = pool.Exec(ctx, string(sql)); err != nil {
+			t.Fatalf("migration %s: %v", path, err)
 		}
 	}
 	return pool, func() { pool.Close(); _, _ = root.Exec(ctx, "DROP SCHEMA "+schema+" CASCADE"); root.Close() }
@@ -248,7 +235,7 @@ func getSubscription(t *testing.T, ctx context.Context, p *pgxpool.Pool, id stri
 }
 func mustSubscription(t *testing.T, ctx context.Context, p *pgxpool.Pool, id string) *model.Subscription {
 	t.Helper()
-	s, err := scanSubscription(ctx, p, `SELECT `+subscriptionColumns+` FROM subscriptions WHERE id=$1`, id)
+	s, err := scanSubscription(ctx, p, `SELECT `+subscriptionRead+` FROM subscriptions WHERE id=$1`, id)
 	if err != nil {
 		t.Fatal(err)
 	}

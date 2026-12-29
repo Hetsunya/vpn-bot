@@ -29,8 +29,6 @@ type PaymentRepo interface {
 	ReleaseProcessing(context.Context, string) error
 	ApplyConfirmedPayment(context.Context, string, string, int, time.Time, *model.Subscription) (*model.PaymentApplication, bool, error)
 	MarkAccessSync(context.Context, string, error) error
-	Update(context.Context, *model.Payment) error
-	Delete(context.Context, string) error
 }
 
 type paymentRepo struct{ db *pgxpool.Pool }
@@ -201,21 +199,24 @@ func (r *paymentRepo) ApplyConfirmedPayment(ctx context.Context, provider string
 	} else if err != nil {
 		return nil, false, fmt.Errorf("lock subscription: %w", err)
 	} else {
-		base := sub.ExpiresAt
-		if !base.After(now) {
-			base = now
-		}
-		sub.ExpiresAt = base.AddDate(0, 0, days)
-		sub.IsActive = true
+		sub.Renew(now, days)
 		if _, err = tx.Exec(ctx, `UPDATE subscriptions SET expires_at=$1,is_active=TRUE,status='active',tariff_days=$3,updated_at=NOW() WHERE id=$2`, sub.ExpiresAt, sub.ID, days); err != nil {
 			return nil, false, fmt.Errorf("extend subscription: %w", err)
 		}
+	}
+	// Reset obsolete revocations and make missed post-commit provisioning recoverable.
+	if _, err = tx.Exec(ctx, `UPDATE node_clients SET status=CASE WHEN status='provisioned' THEN status ELSE 'pending' END,
+ next_sync_at=now(),consecutive_failures=0,updated_at=now() WHERE subscription_id=$1`, sub.ID); err != nil {
+		return nil, false, fmt.Errorf("schedule renewal: %w", err)
 	}
 	if _, err = tx.Exec(ctx, `UPDATE payments SET status='applied', paid_at=$1 WHERE id=$2`, now, paymentID); err != nil {
 		return nil, false, fmt.Errorf("mark payment applied: %w", err)
 	}
 	if _, err = tx.Exec(ctx, `INSERT INTO payment_applications(payment_id,subscription_id,create_client) VALUES($1,$2,$3)`, paymentID, sub.ID, createClient); err != nil {
 		return nil, false, fmt.Errorf("record payment application: %w", err)
+	}
+	if _, err = tx.Exec(ctx, "INSERT INTO payment_receipts(payment_id) VALUES($1)", paymentID); err != nil {
+		return nil, false, fmt.Errorf("enqueue receipt: %w", err)
 	}
 	if err = tx.Commit(ctx); err != nil {
 		return nil, false, fmt.Errorf("commit payment application: %w", err)
@@ -244,7 +245,7 @@ type rowQuerier interface {
 
 func scanSubscription(ctx context.Context, q rowQuerier, query string, args ...any) (*model.Subscription, error) {
 	s := &model.Subscription{}
-	err := q.QueryRow(ctx, query, args...).Scan(&s.ID, &s.UserTgID, &s.ServerID, &s.ClientEmail, &s.PanelClientID, &s.SubID, &s.SubscriptionURL, &s.ExpiresAt, &s.IsActive)
+	err := q.QueryRow(ctx, query, args...).Scan(&s.ID, &s.UserTgID, &s.ServerID, &s.ClientEmail, &s.PanelClientID, &s.SubID, &s.SubscriptionURL, &s.ExpiresAt, &s.IsActive, &s.SubscriptionToken, &s.Status)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -255,7 +256,7 @@ func scanSubscription(ctx context.Context, q rowQuerier, query string, args ...a
 }
 func scanApplication(ctx context.Context, q rowQuerier, query string, args ...any) (*model.PaymentApplication, error) {
 	a := &model.PaymentApplication{}
-	err := q.QueryRow(ctx, query, args...).Scan(&a.PaymentID, &a.Subscription.ID, &a.Subscription.UserTgID, &a.Subscription.ServerID, &a.Subscription.ClientEmail, &a.Subscription.PanelClientID, &a.Subscription.SubID, &a.Subscription.SubscriptionURL, &a.Subscription.ExpiresAt, &a.Subscription.IsActive, &a.CreateClient, &a.SyncStatus, &a.SyncAttempts, &a.LastSyncError)
+	err := q.QueryRow(ctx, query, args...).Scan(&a.PaymentID, &a.Subscription.ID, &a.Subscription.UserTgID, &a.Subscription.ServerID, &a.Subscription.ClientEmail, &a.Subscription.PanelClientID, &a.Subscription.SubID, &a.Subscription.SubscriptionURL, &a.Subscription.ExpiresAt, &a.Subscription.IsActive, &a.Subscription.SubscriptionToken, &a.Subscription.Status, &a.CreateClient, &a.SyncStatus, &a.SyncAttempts, &a.LastSyncError)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -265,27 +266,6 @@ func scanApplication(ctx context.Context, q rowQuerier, query string, args ...an
 	return a, nil
 }
 
-func (r *paymentRepo) Update(ctx context.Context, payment *model.Payment) error {
-	result, err := r.db.Exec(ctx, `UPDATE payments SET provider=$1, user_tg_id = $2, invoice_id = $3, amount = $4, asset = $5, status = $6, created_at = $7, paid_at = $8 WHERE id = $9`, payment.Provider, payment.UserTgID, payment.InvoiceID, payment.Amount, payment.Asset, payment.Status, payment.CreatedAt, payment.PaidAt, payment.ID)
-	if err != nil {
-		return fmt.Errorf("update payment: %w", err)
-	}
-	if result.RowsAffected() == 0 {
-		return ErrNotFound
-	}
-	return nil
-}
-
-func (r *paymentRepo) Delete(ctx context.Context, id string) error {
-	result, err := r.db.Exec(ctx, `DELETE FROM payments WHERE id = $1`, id)
-	if err != nil {
-		return fmt.Errorf("delete payment: %w", err)
-	}
-	if result.RowsAffected() == 0 {
-		return ErrNotFound
-	}
-	return nil
-}
 func (r *paymentRepo) LeaveInvoice(ctx context.Context, user int64, message int) error {
 	_, err := r.db.Exec(ctx, "UPDATE payments SET invoice_message_id=NULL WHERE user_tg_id=$1 AND invoice_message_id=$2 AND status='active'", user, message)
 	return err

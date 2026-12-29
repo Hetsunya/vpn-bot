@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
@@ -31,17 +32,31 @@ func main() {
 }
 
 func run() error {
+	probe := flag.Bool("healthcheck", false, "check readiness on the container port and exit")
 	baseline := flag.Int("baseline", 0, "verify and record an existing schema version, then exit")
+	encrypt := flag.Bool("encrypt-panels", false, "encrypt or rotate panel credentials and exit")
 	only := flag.Bool("migrate-only", false, "apply pending migrations and exit")
 	flag.Parse()
+	if *probe {
+		client := http.Client{Timeout: 3 * time.Second}
+		resp, err := client.Get("http://127.0.0.1:8080/healthz")
+		if err != nil {
+			return errors.New("bot unavailable")
+		}
+		defer func() { _ = resp.Body.Close() }()
+		if resp.StatusCode != 204 {
+			return errors.New("bot not ready")
+		}
+		return nil
+	}
 	hasBaseline := false
 	flag.Visit(func(f *flag.Flag) {
 		if f.Name == "baseline" {
 			hasBaseline = true
 		}
 	})
-	if flag.NArg() != 0 || (hasBaseline && (*baseline <= 0 || *only)) {
-		return errors.New("expected -migrate-only or -baseline N")
+	if flag.NArg() != 0 || (*encrypt && (*only || hasBaseline)) || (hasBaseline && (*baseline <= 0 || *only)) {
+		return errors.New("expected -migrate-only, -encrypt-panels or -baseline N")
 	}
 
 	cfg, err := config.Load()
@@ -72,8 +87,17 @@ func run() error {
 	if *only {
 		return nil
 	}
+	if *encrypt {
+		return repository.EncryptPanels(appCtx, pool, cfg.PanelKey, cfg.PreviousPanelKey)
+	}
+	if len(cfg.PreviousPanelKey) > 0 {
+		return errors.New("unset PANEL_PREVIOUS_KEY after rotation")
+	}
 	userRepo := repository.NewUserRepo(pool)
-	serverRepo := repository.NewServerRepo(pool)
+	serverRepo := repository.NewServerRepo(pool, cfg.PanelKey)
+	if _, err := serverRepo.GetAll(appCtx); err != nil {
+		return fmt.Errorf("check panel credentials: %w", err)
+	}
 	subRepo := repository.NewSubRepo(pool)
 	paymentRepo := repository.NewPaymentRepo(pool)
 	nodeClientRepo := repository.NewNodeClientRepo(pool)
@@ -85,19 +109,21 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	subService := service.NewSubscriptionService(subRepo, serverRepo, nil, cfg.PanelSubPort, cfg.DefaultSubTrafficGB, nodeClientRepo)
+	subService := service.NewSubscriptionService(subRepo, serverRepo, cfg.DefaultSubTrafficGB, nodeClientRepo)
 	subService.SetPublicURL(cfg.PublicBaseURL)
 	subService.SetPanelFactory(func(server model.Server) service.PanelClient {
 		return panel.NewClient(server.PanelURL, server.PanelUsername, server.PanelPassword)
 	})
 	paymentService := service.NewPaymentService(paymentRepo, subService, providers)
-	expiredWorker := worker.NewExpiredWorker(subService, time.Hour)
+
 	telegramBot, err := bot.NewBot(cfg, subService, paymentService, userRepo, serverRepo)
 	if err != nil {
-		return errors.New("Telegram initialization failed. Check BOT_TOKEN, BOT_USERNAME and connectivity to Telegram")
+		return errors.New("cannot initialize Telegram: check BOT_TOKEN, BOT_USERNAME and connectivity to Telegram")
 	}
-	paymentService.SetPaymentSuccessHandler(telegramBot.PaymentReceived)
+	receipts := worker.Receipts{Store: repository.ReceiptStore{DB: pool}, Payments: paymentRepo, Send: telegramBot.PaymentReceived}
+	paymentService.SetPaymentSuccessHandler(receipts.Notify)
 	webhookServer := bot.NewWebhookServer(cfg.WebhookAddr, paymentService, providers, subService)
+	webhookServer.Ready = pool.Ping
 	listener, err := net.Listen("tcp", webhookServer.Address())
 	if err != nil {
 		return fmt.Errorf("listen on WEBHOOK_ADDR: %w", err)
@@ -107,23 +133,25 @@ func run() error {
 	serveErr := make(chan error, 1)
 	go telegramBot.Start()
 	go func() { serveErr <- webhookServer.Serve(listener) }()
-	go expiredWorker.Start(appCtx)
+	var jobs sync.WaitGroup
+	jobs.Go(func() { worker.RunSubscriptions(appCtx, subService) })
+	jobs.Go(func() { receipts.Run(appCtx) })
 	select {
 	case <-quit.Done():
 	case err = <-serveErr:
-		if !errors.Is(err, http.ErrServerClosed) {
-			return fmt.Errorf("webhook server: %w", err)
+		if errors.Is(err, http.ErrServerClosed) {
+			err = nil
 		}
 	}
 	log.Println("shutting down")
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
 	cancelApp()
-	expiredWorker.Stop()
-	telegramBot.Stop()
+	jobs.Go(telegramBot.Stop)
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 150*time.Second)
+	defer cancel()
 	if err := webhookServer.Shutdown(shutdownCtx); err != nil {
 		log.Printf("shutdown webhook server: %v", err)
 	}
+	jobs.Wait()
 	log.Println("shutdown complete")
-	return nil
+	return err
 }

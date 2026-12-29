@@ -3,57 +3,38 @@ package worker
 
 import (
 	"context"
-	"log"
-	"sync"
+	"log/slog"
 	"time"
-
-	"vpn-bot/internal/service"
 )
 
-type ExpiredWorker struct {
-	subService *service.SubscriptionService
-	interval   time.Duration
-	stopCh     chan struct{}
-	stopOnce   sync.Once
+type subscriptions interface {
+	DisableExpiredSubscriptions(context.Context) (int, error)
+	SyncActiveSubscriptions(context.Context) (int, error)
+	ReconcilePending(context.Context, int) (int, error)
 }
 
-func NewExpiredWorker(subService *service.SubscriptionService, interval time.Duration) *ExpiredWorker {
-	if interval <= 0 {
-		interval = time.Hour
-	}
-	return &ExpiredWorker{subService: subService, interval: interval, stopCh: make(chan struct{})}
-}
-
-func (w *ExpiredWorker) Start(ctx context.Context) {
-	ticker := time.NewTicker(w.interval)
-	defer ticker.Stop()
-	log.Printf("expired worker started with interval %v", w.interval)
-	for {
+// Run immediately after startup, then rest between batches even on failure.
+func RunSubscriptions(ctx context.Context, s subscriptions) {
+	for ctx.Err() == nil {
+		expired, err := s.DisableExpiredSubscriptions(ctx)
+		if err != nil {
+			slog.Error("expiration batch failed")
+		}
+		queued, err := s.SyncActiveSubscriptions(ctx)
+		if err != nil {
+			slog.Error("could not schedule new nodes")
+		}
+		done, err := s.ReconcilePending(ctx, 100)
+		if err != nil && ctx.Err() == nil {
+			slog.Warn("node reconciliation incomplete")
+		}
+		if expired+queued+done > 0 {
+			slog.Info("subscription batch", "expired", expired, "queued", queued, "synchronized", done)
+		}
 		select {
-		case <-ticker.C:
-			if _, err := w.subService.SyncActiveSubscriptions(ctx); err != nil {
-				log.Printf("active-node synchronization error: %v", err)
-			}
-			if _, err := w.subService.ReconcilePending(ctx, 100); err != nil {
-				log.Printf("node reconciliation error: %v", err)
-			}
-			count, err := w.subService.DisableExpiredSubscriptions(ctx)
-			if err != nil {
-				log.Printf("expired worker error: %v", err)
-				continue
-			}
-			if count > 0 {
-				log.Printf("expired worker: disabled %d expired subscriptions", count)
-			}
-		case <-w.stopCh:
-			log.Println("expired worker stopped")
-			return
 		case <-ctx.Done():
-			log.Println("expired worker stopped: context cancelled")
 			return
+		case <-time.After(time.Minute):
 		}
 	}
 }
-
-// Stop is idempotent and never blocks, including if Start was not called.
-func (w *ExpiredWorker) Stop() { w.stopOnce.Do(func() { close(w.stopCh) }) }

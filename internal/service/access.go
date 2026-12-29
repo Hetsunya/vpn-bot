@@ -34,11 +34,7 @@ func usable(n model.NodeClient) bool {
 // It never requires the panel to be online and exposes only public node names.
 func (s *SubscriptionService) Access(ctx context.Context, user int64) (Access, error) {
 	a := Access{TrafficGB: s.trafficBytes >> 30}
-	all, ok := s.servers.(allServersRepository)
-	if !ok || s.nodes == nil {
-		return a, errors.New("access repository unavailable")
-	}
-	servers, err := all.GetAll(ctx)
+	servers, err := s.servers.Locations(ctx)
 	if err != nil {
 		return a, err
 	}

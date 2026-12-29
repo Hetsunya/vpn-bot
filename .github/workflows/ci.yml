@@ -1,19 +1,63 @@
 name: CI
-on: [push, pull_request]
+on:
+  pull_request:
+  push:
+    branches-ignore: [main]
+    tags-ignore: ['v*']
+  workflow_call:
+    inputs:
+      export_image:
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verify-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          go-version: '1.23.x'
-      - run: test -z "$(gofmt -l $(find . -name '*.go' -not -path './vendor/*'))"
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Formatting and dependencies
+        run: |
+          files=$(git ls-files -z '*.go' | xargs -0 gofmt -l)
+          if [ -n "$files" ]; then echo "$files"; exit 1; fi
+          go mod tidy -diff
+          go mod verify
       - run: go vet ./...
-      - run: go test ./...
-      - run: go test -race ./...
+      - name: Lint (including integration code)
+        run: |
+          go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0
+          golangci-lint run --build-tags=integration ./...
+      - name: Check reachable vulnerabilities
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
+          govulncheck ./...
+      - name: Unit tests and coverage
+        run: |
+          go test -count=1 -coverprofile=coverage.out ./...
+          go tool cover -func=coverage.out | tail -1 >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unit-coverage
+          path: coverage.out
+          retention-days: 7
+      - run: go test -race -count=1 ./...
+
   postgres-integration:
     runs-on: ubuntu-latest
+    timeout-minutes: 12
     services:
       postgres:
         image: postgres:16-alpine
@@ -22,15 +66,62 @@ jobs:
           POSTGRES_PASSWORD: vpn_test
           POSTGRES_DB: vpn_test
         ports:
-          - 5432:5432
+          - 5432/tcp
         options: >-
           --health-cmd "pg_isready -U vpn_test -d vpn_test"
           --health-interval 2s --health-timeout 3s --health-retries 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          go-version: '1.23.x'
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
       - run: go test -count=1 -tags=integration ./internal/repository ./internal/migrate ./internal/service
         env:
-          TEST_POSTGRES_DSN: postgres://vpn_test:vpn_test@localhost:5432/vpn_test?sslmode=disable
+          TEST_POSTGRES_DSN: postgres://vpn_test:vpn_test@localhost:${{ job.services.postgres.ports['5432'] }}/vpn_test?sslmode=disable
+
+  container:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Validate Compose
+        run: |
+          DB_PASSWORD=fixture docker compose --env-file .env.example config --quiet
+          DB_PASSWORD=fixture APP_DB_USER=owner APP_DB_PASSWORD=fixture BOT_IMAGE=vpn-bot:verified docker compose --env-file .env.example -f docker-compose.yml -f docker-compose.release.yml config --quiet
+          docker compose -f docker-compose.test.yml config --quiet
+      - name: Use the commit timestamp for image metadata
+        run: echo "SOURCE_DATE_EPOCH=$(git log -1 --pretty=%ct)" >> "$GITHUB_ENV"
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          outputs: type=docker,rewrite-timestamp=true
+          provenance: false
+          tags: vpn-bot:verified
+          labels: |
+            org.opencontainers.image.title=${{ github.event.repository.name }}
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Startup, migrations, restart and persistent volume
+        run: bash .github/smoke.sh vpn-bot:verified
+      - name: Scan the exact image to be published
+        run: |
+          mkdir -p scan
+          docker save -o scan/image.tar vpn-bot:verified
+          docker run --rm -v "$PWD/scan:/scan:ro" \
+            aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36 \
+            image --input /scan/image.tar --no-progress --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: inputs.export_image
+        with:
+          name: verified-image
+          path: scan/image.tar
+          retention-days: 1
+          if-no-files-found: error

@@ -13,10 +13,10 @@ type User struct {
 }
 
 type Server struct {
-	ID            int    `db:"id"`
-	Name          string `db:"name"`
-	PanelURL      string `db:"panel_url"`
-	APISecret     string `db:"api_secret"` // legacy password field
+	ID       int    `db:"id"`
+	Name     string `db:"name"`
+	PanelURL string `db:"panel_url"`
+
 	PanelUsername string `db:"panel_username"`
 	PanelPassword string `db:"panel_password"`
 	InboundIDs    []int  `db:"inbound_ids"`
@@ -99,4 +99,13 @@ type PaymentApplication struct {
 	SyncStatus       string
 	SyncAttempts     int
 	LastSyncError    string
+}
+
+func (s *Subscription) Renew(now time.Time, days int) {
+	base := s.ExpiresAt
+	if !base.After(now) {
+		base = now
+	}
+	s.ExpiresAt = base.AddDate(0, 0, days)
+	s.IsActive, s.Status, s.TariffDays = true, "active", days
 }

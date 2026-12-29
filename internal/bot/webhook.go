@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/google/uuid"
 	"io"
 	"net"
 	"net/http"
 	"strings"
+	"time"
 
 	"vpn-bot/internal/payment"
 	"vpn-bot/internal/service"
@@ -18,6 +20,8 @@ type WebhookServer struct {
 	subService *service.SubscriptionService
 	addr       string
 	server     *http.Server
+	Ready      func(context.Context) error
+	slots      chan struct{}
 }
 
 // NewWebhookServer accepts either a port ("8080") or an HTTP address (":8080").
@@ -25,7 +29,7 @@ func NewWebhookServer(port string, payService *service.PaymentService, providers
 	if len(port) > 0 && !strings.Contains(port, ":") {
 		port = ":" + port
 	}
-	ws := &WebhookServer{payService: payService, addr: port}
+	ws := &WebhookServer{payService: payService, addr: port, slots: make(chan struct{}, 32)}
 	if len(subscriptions) > 0 {
 		ws.subService = subscriptions[0]
 	}
@@ -37,16 +41,23 @@ func NewWebhookServer(port string, payService *service.PaymentService, providers
 		}
 	}
 	mux.HandleFunc("/subscription/", ws.handleSubscription)
-	ws.server = &http.Server{Addr: ws.addr, Handler: mux}
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+		defer cancel()
+		if ws.Ready == nil || ws.Ready(ctx) != nil {
+			http.Error(w, "not ready", http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+	ws.server = &http.Server{Addr: ws.addr, Handler: mux, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 150 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 << 10}
 	return ws
 }
 func (ws *WebhookServer) Address() string            { return ws.addr }
 func (ws *WebhookServer) Serve(l net.Listener) error { return ws.server.Serve(l) }
-func (ws *WebhookServer) Start() error {
-	return ws.server.ListenAndServe()
-}
 
 func (ws *WebhookServer) handleSubscription(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	if r.Method != http.MethodGet {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
@@ -56,17 +67,27 @@ func (ws *WebhookServer) handleSubscription(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	token := strings.TrimPrefix(r.URL.Path, "/subscription/")
-	if token == "" || strings.Contains(token, "/") {
+	id, err := uuid.Parse(token)
+	if err != nil || token != id.String() {
 		http.NotFound(w, r)
 		return
 	}
-	configs, err := ws.subService.UnifiedConfigurations(r.Context(), token)
+	select {
+	case ws.slots <- struct{}{}:
+		defer func() { <-ws.slots }()
+	default:
+		http.Error(w, "busy", http.StatusTooManyRequests)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+	configs, err := ws.subService.UnifiedConfigurations(ctx, token)
 	if err != nil {
 		http.NotFound(w, r)
 		return
 	}
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
+
 	_, _ = w.Write([]byte(strings.Join(configs, "\n") + "\n"))
 }
 
@@ -84,21 +105,21 @@ func (ws *WebhookServer) webhook(provider string, v payment.WebhookVerifier) htt
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			w.Header().Set("Allow", "POST")
-			http.Error(w, "method not allowed", 405)
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
 		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
 		if err != nil {
-			http.Error(w, "invalid request", 400)
+			http.Error(w, "invalid request", http.StatusBadRequest)
 			return
 		}
 		id, err := v.VerifyWebhook(r.Header, body)
 		if err != nil {
-			http.Error(w, "invalid webhook", 401)
+			http.Error(w, "invalid webhook", http.StatusUnauthorized)
 			return
 		}
 		if err = ws.payService.ProcessWebhook(r.Context(), provider, id); err != nil {
-			http.Error(w, "verification unavailable", 503)
+			http.Error(w, "verification unavailable", http.StatusServiceUnavailable)
 			return
 		}
 		_, _ = w.Write([]byte("OK"))

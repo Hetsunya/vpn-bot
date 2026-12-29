@@ -4,8 +4,8 @@ package bot
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log"
+	"net/http"
 	"strconv"
 	"strings"
 	"sync"
@@ -32,6 +32,7 @@ type subscriptionReader interface {
 }
 
 type Bot struct {
+	profiles                 map[string]config.PanelProfile
 	media                    *bannerStore
 	refreshing               map[messageKey]bool
 	tb                       *telebot.Bot
@@ -45,6 +46,8 @@ type Bot struct {
 	defaultDurationDays      int
 	traffic                  int64
 	mu                       sync.Mutex
+	handlers                 sync.WaitGroup
+	stopping                 bool
 	waitingForServer         map[int64]bool
 }
 
@@ -58,7 +61,7 @@ func (b *Bot) getTariff(months int) (payment.Plan, bool) {
 }
 
 func NewBot(cfg *config.Config, subs subscriptionReader, pay *service.PaymentService, users repository.UserRepo, servers repository.ServerRepo) (*Bot, error) {
-	tb, err := telebot.NewBot(telebot.Settings{Token: cfg.BOTtoken, Poller: &telebot.LongPoller{Timeout: 10 * time.Second}, OnError: func(error, telebot.Context) { log.Print("Telegram request or handler failed") }})
+	tb, err := telebot.NewBot(telebot.Settings{Client: &http.Client{Timeout: 20 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, Token: cfg.BotToken, Poller: &telebot.LongPoller{Timeout: 10 * time.Second}, OnError: func(error, telebot.Context) { log.Print("Telegram request or handler failed") }})
 	if err != nil {
 		return nil, err
 	}
@@ -70,7 +73,7 @@ func NewBot(cfg *config.Config, subs subscriptionReader, pay *service.PaymentSer
 	if err != nil {
 		return nil, err
 	}
-	return &Bot{media: newBannerStore(), refreshing: map[messageKey]bool{}, tb: tb, subService: subs, payService: pay, userRepo: users, serverRepo: servers, adminIDs: cfg.AdminIDs,
+	return &Bot{profiles: cfg.Profiles, media: newBannerStore(), refreshing: map[messageKey]bool{}, tb: tb, subService: subs, payService: pay, userRepo: users, serverRepo: servers, adminIDs: cfg.AdminIDs,
 		username: username, brand: tb.Me.FirstName, support: cfg.SupportURL, defaultPrice: price, defaultDurationDays: cfg.DefaultSubDurationDays, traffic: cfg.DefaultSubTrafficGB, waitingForServer: map[int64]bool{}}, nil
 }
 
@@ -87,10 +90,24 @@ func (b *Bot) registerHandlers() {
 	b.tb.Handle(telebot.OnCallback, func(c telebot.Context) error { return b.navigate(c, c.Data()) })
 	b.tb.Handle(telebot.OnText, b.handleServerInput)
 }
-func (b *Bot) Stop() { b.tb.Stop() }
+func (b *Bot) Stop() {
+	b.mu.Lock()
+	b.stopping = true
+	b.mu.Unlock()
+	b.tb.Stop()
+	b.handlers.Wait()
+}
 
 func (b *Bot) registerUser(next telebot.HandlerFunc) telebot.HandlerFunc {
 	return func(c telebot.Context) error {
+		b.mu.Lock()
+		if b.stopping {
+			b.mu.Unlock()
+			return nil
+		}
+		b.handlers.Add(1)
+		b.mu.Unlock()
+		defer b.handlers.Done()
 		// Reject stale callbacks before they can create invoices. Never deliver
 		// a private subscription or admin prompt in a group.
 		if c.Callback() != nil {
@@ -108,13 +125,11 @@ func (b *Bot) registerUser(next telebot.HandlerFunc) telebot.HandlerFunc {
 		if c.Sender() == nil || c.Chat() == nil || c.Chat().ID != c.Sender().ID {
 			return nil
 		}
-		ctx := context.Background()
+		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+		defer cancel()
 		c.Set("context", ctx)
 		user := c.Sender()
-		_, err := b.userRepo.GetByTgID(ctx, user.ID)
-		if errors.Is(err, repository.ErrNotFound) {
-			err = b.userRepo.Create(ctx, &model.User{TgID: user.ID, Username: user.Username, CreatedAt: time.Now().UTC()})
-		}
+		err := b.userRepo.Create(ctx, &model.User{TgID: user.ID, Username: user.Username, CreatedAt: time.Now().UTC()})
 		if err != nil {
 			return b.show(c, notice("Не удалось загрузить профиль. Попробуйте позже."))
 		}
@@ -250,18 +265,35 @@ func (b *Bot) check(c telebot.Context, ref string) error {
 	return b.navigate(c, "sub")
 }
 
-// PaymentReceived runs once, after commit. Clear the original payment controls
-// and send a single proactive receipt, editing that receipt after provisioning.
-func (b *Bot) PaymentReceived(ctx context.Context, p model.Payment) func() {
+// PaymentReceived is called only after claiming a committed receipt. A successful
+// send returns a function that edits that message after provisioning.
+func (b *Bot) PaymentReceived(ctx context.Context, p model.Payment) (func(), string, int) {
 	if p.MessageID > 0 {
 		if _, err := b.deliver(p.UserTgID, p.MessageID, paidInvoice(), false); err != nil {
 			log.Print("Could not edit original invoice")
 		}
 	}
+	if ctx.Err() != nil {
+		return nil, "pending", 60
+	}
 	id, err := b.deliver(p.UserTgID, 0, receiptProgress(false), false)
 	if err != nil {
-		log.Print("Payment receipt delivery failed")
-		return nil
+		var delay retryAfter
+		if errors.As(err, &delay) {
+			return nil, "pending", int(delay)
+		}
+		var flood telebot.FloodError
+		if errors.As(err, &flood) {
+			return nil, "pending", flood.RetryAfter
+		}
+		var rejection *telebot.Error
+		if errors.As(err, &rejection) && rejection.Code >= 400 && rejection.Code < 500 {
+			if rejection.Code == 429 {
+				return nil, "pending", 60
+			}
+			return nil, "failed", 0
+		}
+		return nil, "uncertain", 0
 	}
 	b.mu.Lock()
 	key := messageKey{p.UserTgID, id}
@@ -283,7 +315,7 @@ func (b *Bot) PaymentReceived(ctx context.Context, p model.Payment) func() {
 		if _, err := b.deliver(p.UserTgID, id, receipt, false); err != nil {
 			log.Print("Receipt refresh failed")
 		}
-	}
+	}, "sent", 0
 }
 
 func (b *Bot) show(c telebot.Context, s screen) error { _, err := b.render(c, s); return err }
@@ -293,50 +325,4 @@ func botContext(c telebot.Context) context.Context {
 	}
 
 	return context.Background()
-}
-
-func parseServerInput(text string) (
-	name,
-	panelURL,
-	username,
-	password string,
-	inboundIDs []int,
-	err error,
-) {
-	values := make(map[string]string)
-
-	for _, line := range strings.Split(text, "\n") {
-		key, value, ok := strings.Cut(line, ":")
-		if ok {
-			values[strings.ToLower(strings.TrimSpace(key))] =
-				strings.TrimSpace(value)
-		}
-	}
-
-	panelURL = values["url"]
-	username = values["username"]
-	password = values["password"]
-
-	if panelURL == "" || username == "" || password == "" {
-		return "", "", "", "", nil, fmt.Errorf(
-			"URL, Username and Password are required",
-		)
-	}
-	if raw := values["inbounds"]; raw != "" {
-		for _, part := range strings.Split(raw, ",") {
-			id, e := strconv.Atoi(strings.TrimSpace(part))
-			if e != nil || id <= 0 {
-				return "", "", "", "", nil, fmt.Errorf("invalid Inbounds")
-			}
-			inboundIDs = append(inboundIDs, id)
-		}
-	}
-
-	name = values["name"]
-
-	if name == "" {
-		name = "Server " + time.Now().Format("20060102150405")
-	}
-
-	return name, panelURL, username, password, inboundIDs, nil
 }

@@ -1,0 +1,8 @@
+# Overlay for a host with a local HTTPS proxy and a preselected GHCR digest.
+services:
+  bot:
+    build: !reset null
+    image: ${BOT_IMAGE:?set BOT_IMAGE to the verified GHCR image digest}
+    environment:
+      DB_USER: ${APP_DB_USER:?set the database owner role}
+      DB_PASSWORD: ${APP_DB_PASSWORD:?set the database owner password}

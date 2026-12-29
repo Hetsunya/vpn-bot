@@ -1,7 +1,10 @@
 package bot
 
 import (
+	"errors"
 	"fmt"
+	"strconv"
+	"strings"
 
 	"gopkg.in/telebot.v3"
 
@@ -28,7 +31,7 @@ func (b *Bot) admin(c telebot.Context, route string) error {
 }
 
 func serverForm() screen {
-	return screen{Text: "<b>Новый сервер</b>\n\nПришлите параметры одним сообщением. Укажите ID входящих подключений через запятую.\n\n<pre>Name: Название\nURL: https://panel.example\nUsername: …\nPassword: …\nInbounds: 1,2</pre>\n<i>Для отмены отправьте /cancel.</i>", Rows: []row{{action("Отменить", "cancel"), home()}}}
+	return screen{Text: "<b>Новый сервер</b>\n\nУкажите имя и профиль из файла на сервере. Пароль и адрес панели в чат не отправляйте.\n\n<pre>Name: Название\nProfile: node_1\nInbounds: 1,2</pre>\n<i>Для отмены отправьте /cancel.</i>", Rows: []row{{action("Отменить", "cancel"), home()}}}
 }
 
 func statistics(users, active int64, available bool) screen {
@@ -56,16 +59,44 @@ func (b *Bot) handleServerInput(c telebot.Context) error {
 	if !b.isAdmin(user) || !waiting {
 		return nil
 	}
-	name, endpoint, login, password, ids, err := parseServerInput(c.Text())
+	server, err := b.serverInput(c.Text())
 	if err == nil {
-		err = b.serverRepo.Create(botContext(c), &model.Server{Name: name, PanelURL: endpoint, APISecret: password, PanelUsername: login, PanelPassword: password, InboundIDs: ids, IsActive: true})
+		err = b.serverRepo.Create(botContext(c), server)
 	}
 	text := "<b>Сервер добавлен</b>\n\nКлиенты появятся после синхронизации."
 	if err != nil {
-		text = "<b>Сервер не добавлен</b>\n\nПроверьте URL, Username, Password и Inbounds. Отправьте параметры ещё раз."
+		text = "<b>Сервер не добавлен</b>\n\nПроверьте Name, Profile и Inbounds. Отправьте параметры ещё раз."
 		b.mu.Lock()
 		b.waitingForServer[user] = true
 		b.mu.Unlock()
 	}
 	return b.show(c, screen{Text: text, Rows: []row{{back("admin"), home()}}})
+}
+
+func (b *Bot) serverInput(text string) (*model.Server, error) {
+	fields := map[string]string{}
+	invalid := errors.New("invalid server form")
+	for _, line := range strings.Split(strings.TrimSpace(text), "\n") {
+		name, value, ok := strings.Cut(line, ":")
+		name = strings.ToLower(strings.TrimSpace(name))
+		if !ok || (name != "name" && name != "profile" && name != "inbounds") {
+			return nil, invalid
+		}
+		fields[name] = strings.TrimSpace(value)
+	}
+	p, ok := b.profiles[fields["profile"]]
+	if !ok || fields["name"] == "" || strings.Contains(fields["name"], "://") {
+		return nil, invalid
+	}
+	server := &model.Server{Name: fields["name"], PanelURL: p.URL, PanelUsername: p.Username, PanelPassword: p.Password, IsActive: true}
+	if list := fields["inbounds"]; list != "" {
+		for _, part := range strings.Split(list, ",") {
+			id, err := strconv.Atoi(strings.TrimSpace(part))
+			if err != nil || id <= 0 {
+				return nil, invalid
+			}
+			server.InboundIDs = append(server.InboundIDs, id)
+		}
+	}
+	return server, nil
 }
