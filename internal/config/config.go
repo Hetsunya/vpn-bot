@@ -16,9 +16,11 @@ import (
 )
 
 type Config struct {
-	BOTtoken string
-	BOTName  string
-	AdminIDs []int64
+	BOTtoken                string
+	BOTName                 string
+	BotUsername, SupportURL string
+	CryptoEnabled           bool
+	AdminIDs                []int64
 
 	DefaultSubPrice        string
 	DefaultSubDurationDays int
@@ -104,10 +106,17 @@ func parse(values map[string]string, lookup func(string) (string, bool)) (*Confi
 		return nil, errors.New("invalid ADMIN_IDS")
 	}
 
+	enabled, err := strconv.ParseBool(defaulted("CRYPTO_ENABLED", "true"))
+	if err != nil {
+		return nil, errors.New("invalid CRYPTO_ENABLED")
+	}
 	config := Config{
-		BOTtoken: get("BOT_TOKEN"),
-		BOTName:  get("BOT_NAME"),
-		AdminIDs: adminIDs,
+		CryptoEnabled: enabled,
+		BotUsername:   strings.TrimPrefix(get("BOT_USERNAME"), "@"),
+		SupportURL:    get("SUPPORT_URL"),
+		BOTtoken:      get("BOT_TOKEN"),
+		BOTName:       get("BOT_NAME"),
+		AdminIDs:      adminIDs,
 
 		DefaultSubPrice:        get("DEFAULT_SUB_PRICE"),
 		DefaultSubDurationDays: days,
@@ -135,9 +144,17 @@ func parse(values map[string]string, lookup func(string) (string, bool)) (*Confi
 
 func (c Config) Validate() error {
 	missing := []string{}
-	for _, p := range []struct{ k, v string }{{"BOT_TOKEN", c.BOTtoken}, {"DB_HOST", c.DBHost}, {"DB_PORT", c.DBPort}, {"DB_USER", c.DBUser}, {"DB_PASSWORD", c.DBPassword}, {"DB_NAME", c.DBName}, {"CRYPTO_API_URL", c.CryptoAPIURL}, {"CRYPTO_API_TOKEN", c.CryptoAPIToken}, {"DEFAULT_SUB_PRICE", c.DefaultSubPrice}, {"PUBLIC_BASE_URL", c.PublicBaseURL}} {
+	for _, p := range []struct{ k, v string }{{"BOT_TOKEN", c.BOTtoken}, {"DB_HOST", c.DBHost}, {"DB_PORT", c.DBPort}, {"DB_USER", c.DBUser}, {"DB_PASSWORD", c.DBPassword}, {"DB_NAME", c.DBName}, {"DEFAULT_SUB_PRICE", c.DefaultSubPrice}, {"PUBLIC_BASE_URL", c.PublicBaseURL}} {
 		if strings.TrimSpace(p.v) == "" {
 			missing = append(missing, p.k)
+		}
+	}
+	if c.CryptoEnabled {
+		if c.CryptoAPIURL == "" {
+			missing = append(missing, "CRYPTO_API_URL")
+		}
+		if strings.TrimSpace(c.CryptoAPIToken) == "" {
+			missing = append(missing, "CRYPTO_API_TOKEN")
 		}
 	}
 	if c.DefaultSubDurationDays <= 0 {
@@ -149,7 +166,10 @@ func (c Config) Validate() error {
 	if !httpURL(c.PublicBaseURL) {
 		return fmt.Errorf("invalid PUBLIC_BASE_URL")
 	}
-	if !httpURL(c.CryptoAPIURL) {
+	if c.SupportURL != "" && (!httpURL(c.SupportURL) || !strings.HasPrefix(c.SupportURL, "https://")) {
+		return errors.New("invalid SUPPORT_URL")
+	}
+	if c.CryptoEnabled && !httpURL(c.CryptoAPIURL) {
 		return errors.New("invalid CRYPTO_API_URL")
 	}
 	if !portOK(c.DBPort) {

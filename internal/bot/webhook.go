@@ -4,11 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
+	"io"
 	"net"
 	"net/http"
 	"strings"
 
+	"vpn-bot/internal/payment"
 	"vpn-bot/internal/service"
 )
 
@@ -20,7 +21,7 @@ type WebhookServer struct {
 }
 
 // NewWebhookServer accepts either a port ("8080") or an HTTP address (":8080").
-func NewWebhookServer(port string, payService *service.PaymentService, subscriptions ...*service.SubscriptionService) *WebhookServer {
+func NewWebhookServer(port string, payService *service.PaymentService, providers *payment.Registry, subscriptions ...*service.SubscriptionService) *WebhookServer {
 	if len(port) > 0 && !strings.Contains(port, ":") {
 		port = ":" + port
 	}
@@ -30,7 +31,11 @@ func NewWebhookServer(port string, payService *service.PaymentService, subscript
 	}
 
 	mux := http.NewServeMux()
-	mux.HandleFunc("/webhook/cryptobot", ws.handleCryptoWebhook)
+	for _, method := range providers.Methods() {
+		if verifier, ok := providers.Get(method.ID).(payment.WebhookVerifier); ok {
+			mux.HandleFunc("/webhook/"+method.ID, ws.webhook(method.ID, verifier))
+		}
+	}
 	mux.HandleFunc("/subscription/", ws.handleSubscription)
 	ws.server = &http.Server{Addr: ws.addr, Handler: mux}
 	return ws
@@ -75,24 +80,27 @@ func (ws *WebhookServer) Shutdown(ctx context.Context) error {
 	return nil
 }
 
-func (ws *WebhookServer) handleCryptoWebhook(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		w.Header().Set("Allow", http.MethodPost)
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
+func (ws *WebhookServer) webhook(provider string, v payment.WebhookVerifier) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.Header().Set("Allow", "POST")
+			http.Error(w, "method not allowed", 405)
+			return
+		}
+		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
+		if err != nil {
+			http.Error(w, "invalid request", 400)
+			return
+		}
+		id, err := v.VerifyWebhook(r.Header, body)
+		if err != nil {
+			http.Error(w, "invalid webhook", 401)
+			return
+		}
+		if err = ws.payService.ProcessWebhook(r.Context(), provider, id); err != nil {
+			http.Error(w, "verification unavailable", 503)
+			return
+		}
+		_, _ = w.Write([]byte("OK"))
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
-	defer r.Body.Close()
-	webhookData, err := service.ParseWebhookData(r.Body)
-	if err != nil {
-		http.Error(w, "invalid JSON", http.StatusBadRequest)
-		return
-	}
-	if err := ws.payService.ProcessWebhook(r.Context(), webhookData); err != nil {
-		log.Print("webhook: Crypto Pay processing failed")
-		http.Error(w, "internal error", http.StatusInternalServerError)
-		return
-	}
-	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	_, _ = w.Write([]byte("OK"))
 }

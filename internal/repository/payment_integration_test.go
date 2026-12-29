@@ -34,23 +34,49 @@ func TestPaymentApplicationPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	t.Run("fresh schema applies every migration", func(t *testing.T) { _, cleanup := integrationPool(t, ctx, dsn, 5); cleanup() })
+	t.Run("fresh schema applies every migration", func(t *testing.T) { _, cleanup := integrationPool(t, ctx, dsn, 6); cleanup() })
 	t.Run("upgrade from migration 2", func(t *testing.T) { _, cleanup := integrationPool(t, ctx, dsn, 2); cleanup() })
+	t.Run("legacy claim and release", func(t *testing.T) {
+		pool, cleanup := integrationPool(t, ctx, dsn, 6)
+		defer cleanup()
+		repo := NewPaymentRepo(pool)
+		seedUser(t, ctx, pool, 1)
+		seedPayment(t, ctx, repo, "p1", 1, 101)
+		p, ok, err := repo.ClaimProcessing(ctx, "cryptobot", "101")
+		if err != nil || !ok {
+			t.Fatal("first claim", err)
+		}
+		if err := repo.ReleaseProcessing(ctx, p.ID); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok, err = repo.ClaimProcessing(ctx, "cryptobot", "101"); err != nil || !ok {
+			t.Fatal("claim after failure", err)
+		}
+		if _, ok, err = repo.ClaimProcessing(ctx, "cryptobot", "101"); err != nil || ok {
+			t.Fatal("duplicate claim", err)
+		}
+		if err := repo.MarkPaid(ctx, p.ID); err != nil {
+			t.Fatal(err)
+		}
+		if err := repo.ReleaseProcessing(ctx, p.ID); !errors.Is(err, ErrNotFound) {
+			t.Fatal("release after payment", err)
+		}
+	})
 	t.Run("application semantics", func(t *testing.T) {
-		pool, cleanup := integrationPool(t, ctx, dsn, 5)
+		pool, cleanup := integrationPool(t, ctx, dsn, 6)
 		defer cleanup()
 		repo := NewPaymentRepo(pool)
 		base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 		sub := seedSubscription(t, ctx, pool, 1, base.Add(10*24*time.Hour))
 		seedPayment(t, ctx, repo, "p1", 1, 101)
-		app, applied, err := repo.ApplyConfirmedPayment(ctx, "cryptobot", 101, 30, base, nil)
+		app, applied, err := repo.ApplyConfirmedPayment(ctx, "cryptobot", "101", 30, base, nil)
 		if err != nil || !applied {
 			t.Fatalf("apply=%v applied=%v", err, applied)
 		}
 		if !app.Subscription.ExpiresAt.Equal(base.Add(40 * 24 * time.Hour)) {
 			t.Fatalf("expiry=%s", app.Subscription.ExpiresAt)
 		}
-		again, applied, err := repo.ApplyConfirmedPayment(ctx, "cryptobot", 101, 30, base, nil)
+		again, applied, err := repo.ApplyConfirmedPayment(ctx, "cryptobot", "101", 30, base, nil)
 		if err != nil || applied || again.Subscription.ID != sub.ID {
 			t.Fatalf("repeat err=%v applied=%v", err, applied)
 		}
@@ -60,7 +86,7 @@ func TestPaymentApplicationPostgres(t *testing.T) {
 		}
 	})
 	t.Run("concurrent handlers apply once", func(t *testing.T) {
-		pool, cleanup := integrationPool(t, ctx, dsn, 5)
+		pool, cleanup := integrationPool(t, ctx, dsn, 6)
 		defer cleanup()
 		repo := NewPaymentRepo(pool)
 		base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -72,7 +98,7 @@ func TestPaymentApplicationPostgres(t *testing.T) {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				_, _, err := repo.ApplyConfirmedPayment(context.Background(), "cryptobot", 101, 30, base, nil)
+				_, _, err := repo.ApplyConfirmedPayment(context.Background(), "cryptobot", "101", 30, base, nil)
 				errs <- err
 			}()
 		}
@@ -88,7 +114,7 @@ func TestPaymentApplicationPostgres(t *testing.T) {
 		}
 	})
 	t.Run("different payments preserve remaining time", func(t *testing.T) {
-		pool, cleanup := integrationPool(t, ctx, dsn, 5)
+		pool, cleanup := integrationPool(t, ctx, dsn, 6)
 		defer cleanup()
 		repo := NewPaymentRepo(pool)
 		base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -96,7 +122,7 @@ func TestPaymentApplicationPostgres(t *testing.T) {
 		seedPayment(t, ctx, repo, "p1", 1, 101)
 		seedPayment(t, ctx, repo, "p2", 1, 102)
 		for _, invoice := range []int64{101, 102} {
-			if _, _, err := repo.ApplyConfirmedPayment(ctx, "cryptobot", invoice, 30, base, nil); err != nil {
+			if _, _, err := repo.ApplyConfirmedPayment(ctx, "cryptobot", fmt.Sprint(invoice), 30, base, nil); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -105,18 +131,18 @@ func TestPaymentApplicationPostgres(t *testing.T) {
 		}
 	})
 	t.Run("rollback and retryable sync", func(t *testing.T) {
-		pool, cleanup := integrationPool(t, ctx, dsn, 5)
+		pool, cleanup := integrationPool(t, ctx, dsn, 6)
 		defer cleanup()
 		repo := NewPaymentRepo(pool)
 		base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 		seedUser(t, ctx, pool, 1)
 		seedPayment(t, ctx, repo, "p1", 1, 101)
 		bad := &model.Subscription{ID: uuid.NewString(), UserTgID: 99}
-		if _, _, err := repo.ApplyConfirmedPayment(ctx, "cryptobot", 101, 30, base, bad); err == nil {
+		if _, _, err := repo.ApplyConfirmedPayment(ctx, "cryptobot", "101", 30, base, bad); err == nil {
 			t.Fatal("expected rollback")
 		}
 		var status string
-		if err := pool.QueryRow(ctx, `SELECT status FROM payments WHERE provider='cryptobot' AND invoice_id=101`).Scan(&status); err != nil || status != "active" {
+		if err := pool.QueryRow(ctx, `SELECT status FROM payments WHERE provider='cryptobot' AND invoice_id='101'`).Scan(&status); err != nil || status != "active" {
 			t.Fatalf("status=%s err=%v", status, err)
 		}
 		draft := newDraft(1, base, 30)
@@ -124,21 +150,21 @@ func TestPaymentApplicationPostgres(t *testing.T) {
 		if err := pool.QueryRow(ctx, `INSERT INTO servers(name,panel_url,api_secret) VALUES('test','https://node','x') RETURNING id`).Scan(&draft.ServerID); err != nil {
 			t.Fatal(err)
 		}
-		app, applied, err := repo.ApplyConfirmedPayment(ctx, "cryptobot", 101, 30, base, draft)
+		app, applied, err := repo.ApplyConfirmedPayment(ctx, "cryptobot", "101", 30, base, draft)
 		if err != nil || !applied {
 			t.Fatalf("apply %v %v", err, applied)
 		}
 		if err := repo.MarkAccessSync(ctx, app.PaymentID, errors.New("panel unavailable")); err != nil {
 			t.Fatal(err)
 		}
-		retry, applied, err := repo.ApplyConfirmedPayment(ctx, "cryptobot", 101, 30, base, nil)
+		retry, applied, err := repo.ApplyConfirmedPayment(ctx, "cryptobot", "101", 30, base, nil)
 		if err != nil || applied || retry.SyncStatus != "retry" {
 			t.Fatalf("retry %#v applied=%v err=%v", retry, applied, err)
 		}
 		if err := repo.MarkAccessSync(ctx, app.PaymentID, nil); err != nil {
 			t.Fatal(err)
 		}
-		final, _, err := repo.ApplyConfirmedPayment(ctx, "cryptobot", 101, 30, base, nil)
+		final, _, err := repo.ApplyConfirmedPayment(ctx, "cryptobot", "101", 30, base, nil)
 		if err != nil || final.SyncStatus != "synced" {
 			t.Fatalf("final %#v err=%v", final, err)
 		}
@@ -165,7 +191,7 @@ func integrationPool(t *testing.T, ctx context.Context, dsn string, through int)
 		t.Fatal(err)
 	}
 	for i := 1; i <= through; i++ {
-		b, err := os.ReadFile(filepath.Join("..", "..", "migrations", fmt.Sprintf("%05d_%s.up.sql", i, map[int]string{1: "init_schema", 2: "native_subscriptions", 3: "payment_idempotency", 4: "payment_applications", 5: "unified_subscriptions"}[i])))
+		b, err := os.ReadFile(filepath.Join("..", "..", "migrations", fmt.Sprintf("%05d_%s.up.sql", i, map[int]string{1: "init_schema", 2: "native_subscriptions", 3: "payment_idempotency", 4: "payment_applications", 5: "unified_subscriptions", 6: "payment_checkout"}[i])))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -174,8 +200,8 @@ func integrationPool(t *testing.T, ctx context.Context, dsn string, through int)
 		}
 	}
 	if through == 2 {
-		for i := 3; i <= 5; i++ {
-			b, err := os.ReadFile(filepath.Join("..", "..", "migrations", fmt.Sprintf("%05d_%s.up.sql", i, map[int]string{3: "payment_idempotency", 4: "payment_applications", 5: "unified_subscriptions"}[i])))
+		for i := 3; i <= 6; i++ {
+			b, err := os.ReadFile(filepath.Join("..", "..", "migrations", fmt.Sprintf("%05d_%s.up.sql", i, map[int]string{3: "payment_idempotency", 4: "payment_applications", 5: "unified_subscriptions", 6: "payment_checkout"}[i])))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -212,7 +238,7 @@ func newDraft(user int64, expiry time.Time, _ int) *model.Subscription {
 }
 func seedPayment(t *testing.T, ctx context.Context, r PaymentRepo, _ string, user, invoice int64) {
 	t.Helper()
-	if err := r.Create(ctx, &model.Payment{ID: uuid.NewString(), Provider: "cryptobot", UserTgID: user, InvoiceID: invoice, Amount: decimal.NewFromInt(10), Asset: "USDT", Status: "active", CreatedAt: time.Now()}); err != nil {
+	if err := r.Create(ctx, &model.Payment{ID: uuid.NewString(), Provider: "cryptobot", UserTgID: user, InvoiceID: fmt.Sprint(invoice), Amount: decimal.NewFromInt(10), Asset: "USDT", Status: "active", CreatedAt: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
 }

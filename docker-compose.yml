@@ -18,6 +18,9 @@ services:
     build: .
     environment:
       BOT_TOKEN: ${BOT_TOKEN}
+      BOT_USERNAME: ${BOT_USERNAME:-}
+      SUPPORT_URL: ${SUPPORT_URL:-}
+      CRYPTO_ENABLED: ${CRYPTO_ENABLED:-true}
       ADMIN_IDS: ${ADMIN_IDS:-}
       PUBLIC_BASE_URL: ${PUBLIC_BASE_URL}
       CRYPTO_API_URL: ${CRYPTO_API_URL:-${CRYPTOBOT_API_URL:-}}

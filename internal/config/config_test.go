@@ -44,6 +44,19 @@ func TestLocalEnvironment(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(Root(), "migrations", "00001_init_schema.up.sql")); err != nil {
 			t.Fatal(err)
 		}
+		t.Setenv("BOT_USERNAME", "@ExampleBot")
+		t.Setenv("SUPPORT_URL", "https://t.me/support")
+		t.Setenv("CRYPTO_ENABLED", "false")
+		t.Setenv("CRYPTO_API_TOKEN", "")
+		t.Setenv("CRYPTO_API_URL", "")
+		cfg, err = Load()
+		if err != nil || cfg.CryptoEnabled || cfg.BotUsername != "ExampleBot" || cfg.SupportURL != "https://t.me/support" {
+			t.Fatalf("disabled provider or bot configuration: %v", err)
+		}
+		t.Setenv("SUPPORT_URL", "http://example.org")
+		if _, err = Load(); err == nil || !strings.Contains(err.Error(), "SUPPORT_URL") {
+			t.Fatal("unsafe support URL accepted")
+		}
 		return
 	}
 	dir := t.TempDir()

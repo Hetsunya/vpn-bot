@@ -1,96 +1,40 @@
-# VPN bot — verified roadmap
-
-_Audit date: 2026-12-28. Statuses below describe the checked implementation, not an intention or an old plan._
+# VPN bot roadmap
 
 ## Project status
 
-The repository builds a Telegram VPN sales bot around PostgreSQL, Crypto Pay and independent 3x-ui panels. A payment creates or extends one logical entitlement, then provisions independently tracked clients on every active node. The bot sends one stable service-owned subscription URL; its endpoint aggregates provisioned VLESS/Reality configurations from all nodes.
+The bot sells one renewable entitlement per Telegram user. A buyer selects a plan and payment method, then uses a return link or a manual check. A signed webhook can confirm a purchase while the user is away. All three paths query the selected provider and share a PostgreSQL transaction. Crypto Pay is the only live adapter in the codebase. Automated tests also exercise independent mock methods.
 
-The payment application boundary is notably more robust than the original plan: `payment_applications` makes payment application idempotent and keeps panel-sync state after the database transaction commits. Unit, race, panel-contract (`httptest`), and PostgreSQL integration tests exist; CI runs all of them.
+One URL serves VLESS/Reality configurations from active, provisioned nodes. Telegram shows the same eligibility and the saved expiry even if provisioning is delayed. Automated verification covers an isolated PostgreSQL 16 instance, simulated Telegram updates and mock provider and panel APIs. Live payment and tunnel validation remain open.
 
-Startup validates required configuration before connecting, finds `.env` from child working directories, and applies ordered SQL migrations under a PostgreSQL advisory lock. Docker Compose provides a persistent PostgreSQL environment. Remaining high-risk work is real-panel/Xray compatibility testing and hardening storage of panel credentials.
-
-### Status legend
-
-- `[x]` Completed and verified.
-- `[~]` Partially implemented.
-- `[ ]` Not implemented.
-- `[!]` Needs investigation or has unresolved issues.
+`[x]` completed and verified · `[~]` partial · `[ ]` planned · `[!]` unresolved
 
 ## Completed
 
-### Verified current functionality
-
-- `[x]` **Configuration loading and database connection.** `.env` loading, admin-ID parsing, compatible environment-variable aliases, escaped PostgreSQL DSN construction, pool creation, and a startup `Ping` are implemented in `internal/config/config.go` and `internal/repository/postgres.go`.
-- `[x]` **Database model and repository foundation.** Models use database tags (`internal/model/model.go`); user, server, subscription, and payment repositories have PostgreSQL CRUD/query implementations (`internal/repository/*.go`). The schema evolved through migrations `00001`–`00004`.
-- `[x]` **3x-ui client foundation (NODE-01).** The client handles login, cookies, CSRF, reauthentication, client create/read/update/delete, inbound attach/detach, traffic, and inbound reads in `internal/client/panel/client.go`. `internal/client/panel/client_test.go` verifies login/cookie/CSRF, reauthentication, request shape, malformed JSON, and HTTP failure behavior with `httptest.Server`.
-- `[x]` **Crypto Pay invoice verification (PAY-01).** `internal/service/payment.go` accepts the webhook only when the provider API reports the same paid invoice, amount, asset, and payload. Tests cover confirmation, amount, asset, and user mismatch cases in `internal/service/payment_test.go`.
-- `[x]` **Idempotent payment application (PAY-02).** Migration `00003` makes `(provider, invoice_id)` unique; migration `00004` records one application and its sync state. `PaymentRepo.ApplyConfirmedPayment` locks the payment and relevant subscription in a transaction, extends or creates the subscription exactly once, then leaves panel work outside the transaction. PostgreSQL integration tests cover fresh/upgrade migrations, duplicate/concurrent delivery, rollback, and retry status in `internal/repository/payment_integration_test.go`.
-- `[x]` **Subscription bot workflow.** The bot registers users, exposes `/start`, buy/tariff/payment, subscription refresh, and `/admin` handlers (`internal/bot/bot.go`). It creates Crypto Pay invoices, displays the stored subscription URL and current traffic, and sends a post-payment notification (`cmd/bot/main.go`, `internal/bot/bot.go`).
-- `[x]` **Webhook and process lifecycle.** `internal/bot/webhook.go` provides a POST-only `/webhook/cryptobot` endpoint with a 1 MiB request limit. `cmd/bot/main.go` wires repositories, clients, services, bot, webhook server, shutdown signals, and the expiry worker.
-- `[x]` **Expiry worker.** `internal/worker/expired.go` runs hourly by default, asks the subscription service for expired records, removes the associated panel client, and marks the record inactive after the panel deletion succeeds.
-- `[x]` **Automated test infrastructure (TEST-01).** `.github/workflows/ci.yml` runs format checking, `go vet`, normal tests, race tests, and PostgreSQL integration tests. `docker-compose.test.yml` supplies an isolated PostgreSQL 16 instance; `TESTING.md` accurately describes the commands and the opt-in panel limitation.
-
-### Original-plan verification matrix
-
-These entries preserve the useful content of the previous `TODO.md` and `roadmap.md`, while recording the verified result.
-
-- `[x]` **Stage 1: configuration validation.** Required bot, database, Crypto Pay, tariff and public subscription URL settings are validated before dependencies are initialized; `.env` is found by walking parent directories (`internal/config/config.go`).
-- `[x]` **Stage 1: database models with mapping tags.** Implemented in `internal/model/model.go`; the active subscription and payment-application fields match the current repository queries.
-- `[x]` **Stage 2: PostgreSQL and repository interfaces.** Implemented with `pgxpool` and repository interfaces in `internal/repository`.
-- `[~]` **Stage 2: base CRUD.** The implementations exist, but only the payment application receives database integration coverage; user/server/subscription CRUD has no direct integration tests.
-- `[x]` **Stage 3: panel login and client operations.** Implemented and covered by HTTP contract tests as described above.
-- `[~]` **Stage 3: Crypto Pay `CreateInvoice` and `GetInvoiceStatus`.** `CreateInvoiceContext` and `GetInvoiceContext` exist in `internal/client/crypto/client.go`, and service-level tests mock their use. The concrete HTTP adapter has no direct tests.
-- `[~]` **Stage 4: invoice creation and saving.** The service validates amount/duration, calls Crypto Pay, and inserts an `active` payment. It lacks integration coverage for the provider-call/database-save sequence and does not compensate for an invoice that was created remotely but could not be saved locally.
-- `[x]` **Stage 4: unified multi-node access creation.** Migration `00005` adds durable per-node clients. `SubscriptionService` uses a panel factory built from each selected server record and provisions all active nodes independently.
-- `[x]` **Stage 4: payment webhook processing.** Implemented with provider confirmation and idempotency; see PAY-01 and PAY-02.
-- `[x]` **Stage 5: `/start`, buy, and subscription display.** Implemented in `internal/bot/bot.go`.
-- `[x]` **Stage 5: server administration.** The admin form persists URL, username, password and optional explicit inbound IDs for independent node panels.
-- `[x]` **Stage 5: webhook HTTP server.** Implemented in `internal/bot/webhook.go` and started from `cmd/bot/main.go`.
-- `[x]` **Stage 6: dependency injection and graceful process shutdown.** Implemented in `cmd/bot/main.go`.
-- `[~]` **Stage 6: hourly expiry task.** The worker is implemented, but has no tests and stops at the first panel/database error, leaving later expired records for a later run.
-- `[~]` **PAY-03: provider registry.** The neutral `PaymentConfirmation` type separates verification output from the Crypto Pay client, but invoice creation, webhook route, provider name, and payment service construction remain Crypto Pay-specific. No adapter registry or provider contract tests exist.
-- `[x]` **SUB-01: user entitlement separate from node clients.** Migration `00005` adds `node_clients` keyed by subscription and server, retains legacy rows for compatibility, and backfills existing provisionable panel clients.
-- `[x]` **ACCESS-01: independent reconciliation of pending/retry panel sync.** The periodic worker retries node-client provisioning/revocation and synchronizes new active nodes to eligible subscriptions.
-- `[ ]` **NODE-02: opt-in real 3x-ui/Xray integration tests.** Only `httptest` panel tests exist. There are no `PANEL_TEST_*` tests that create, verify, and remove a safely prefixed real client or verify a tunnel.
-- `[ ]` **AUTO-01: “all locations” and “best location” profiles.** There is no client-format decision, balancing configuration, compatibility test, or real-node latency validation.
+- [x] **Startup and storage.** Environment validation, PostgreSQL connection, ordered transactional migrations with checksums, verified legacy baselines, Compose health checks, persistent storage and shutdown wiring. See `cmd/bot`, `internal/config`, `internal/migrate` and the [operations guide](README.md#migrations-and-recovery).
+- [x] **Provider verification and selection (PAY-01, PAY-03).** `internal/payment` defines the registry, tariff pricing and provider interfaces. `internal/client/crypto` owns return-button parameters, direct invoice queries, status mapping and webhook signatures. Tests cover tampering, invalid ownership, invoice mismatches, unavailable verification, expiry and providers without return buttons.
+- [x] **Payment application (PAY-02).** Migrations 3, 4 and 6 retain provider-scoped uniqueness and record each grant once. Checkout reuses recent matching invoices. PostgreSQL tests cover upgrade of a historic invoice, concurrent checkout and verification, rollback, one receipt callback and renewal via another method with the same external ID.
+- [x] **Telegram purchase and access screens.** `internal/bot` uses private chats, escaped Russian HTML, inline menus, manual checks, owner-checked return links, receipt edits, subscription copying, server availability, instructions and optional support. Admin server entry, cancellation and statistics retain ID checks. Dispatcher and rendering tests cover callback acknowledgement, stale queries, edit fallback, access denial and partial availability.
+- [x] **Node access (NODE-01, SUB-01, ACCESS-01).** Individual panel clients and inbound configuration, one entitlement and independently tracked node clients, active-node filtering, retry and revocation tracking. Panel HTTP tests verify request behavior. The PostgreSQL checkout test follows a grant without nodes through partial provisioning and recovery with a stable URL.
+- [x] **Test infrastructure (TEST-01).** CI runs formatting, vet, fast and race tests, plus migration, repository and service integration tests with PostgreSQL 16. See [TESTING.md](TESTING.md).
 
 ## In progress
 
-- `[~]` **Operational validation.** The unified lifecycle is covered by service mocks and PostgreSQL migration tests, but it has not yet been validated against an isolated real 3x-ui/Xray node.
+- [~] **High · Validate the Telegram and provider handoff.** Follow the [testnet walkthrough](README.md#local-checkout-test-without-a-public-webhook) on desktop and mobile, then replay with a public signed webhook. Check actual provider button wording, Telegram edit and copy support, single renewal and receipt behavior. Requires a separate test bot, testnet app, test funds and isolated database.
+- [~] **Medium · Cover operational failure paths.** Add worker tests for per-record database errors and batch limits, plus direct user and server CRUD and admin form tests. A failed expiry update currently stops that batch. Use disposable schemas and test panels to verify later records can make progress.
 
 ## Next priorities
 
-1. `[ ]` **Test the real 3x-ui/Xray lifecycle (NODE-02).**
-   **Priority: High.** Exercise create, renewal, retry, revocation and subscription import against an isolated node and tunnel. **Prerequisites:** non-production panel/inbound and cleanup guarantees.
-
-2. `[~]` **Close payment-provider boundaries (PAY-03).**
-   **Priority: Medium.** Move provider-specific invoice creation, lookup, webhook parsing, and routing behind a provider registry so another provider (for example, Platega) can share the subscription lifecycle. Add contract tests for every adapter. **Prerequisites:** retain provider-scoped payment uniqueness from migration `00003`; define common invoice/confirmation and webhook interfaces.
-
-3. `[~]` **Expand test coverage around operational paths.**
-   **Priority: Medium.** Add tests for configuration validation, migration runner/deployment path, webhook HTTP behavior, Crypto Pay HTTP adapter, user/server/subscription repository CRUD, expiry-worker failure continuation, and atomic payment-service success/retry notification behavior. This is needed because the current green suite heavily tests service doubles and the payment repository, but not these boundaries. **Prerequisites:** tasks 1–3 will define parts of the expected behavior.
+1. [ ] **High · Exercise a real 3x-ui and Xray lifecycle (NODE-02).** Use an isolated inbound, prefixed test identities and guaranteed cleanup. Verify import, connectivity, renewal, partial outage, new-node synchronization and revocation. HTTP mocks cannot establish tunnel compatibility.
+2. [ ] **High · Protect panel credentials.** Move credentials out of plaintext database fields and Telegram form history. Select a secret store or encryption key service, plan rotation and migrate existing records with a tested recovery path.
+3. [ ] **Medium · Recover interrupted delivery.** Define a durable receipt queue with delivery state and a policy for ambiguous Telegram timeouts. A crash after payment commit can currently lose a notification. Keep subscription application independent from message retries.
 
 ## Future improvements
 
-- `[ ]` **Location-selection products (AUTO-01).** Provide a documented “all locations” profile and a “best location” profile only after choosing a configuration/balancing format compatible with target clients (v2rayNG/v2rayN etc.), testing imports, and measuring real-node behaviour. **Priority: Low.**
-- `[x]` **Operator documentation.** `README.md` documents configuration, Compose, migrations, node setup, tests, troubleshooting and security boundaries.
+- [ ] **Low · Location profiles (AUTO-01).** Evaluate automatic selection alongside the existing all-node subscription only after client-format, import and real-node measurements establish compatibility. The current server list makes no latency or load claims.
+- [ ] **Low · Additional payment methods.** When a provider is selected, implement an adapter, configure the currency and price, register it and add contract tests. Confirm that its invoice reference, precision and verification API meet the shared contract.
 
 ## Technical debt
 
-- `[~]` **Panel credentials at rest.** Per-node passwords are currently stored in PostgreSQL so independent panels can be used. Adopt envelope encryption or external secret management before production scale.
-- `[~]` **3x-ui semantic compatibility.** The adapter treats a failed client lookup as absence during reconciliation. Use a real-panel contract suite before relying on recovery from ambiguous network failures.
-- `[~]` **Expiry worker error handling.** It processes records sequentially and returns on the first failure, so one unavailable client or database update delays every later expiry. It has no direct tests.
-- `[~]` **Coverage gaps.** Configuration and multi-node aggregation/partial-failure unit tests now exist, but webhook HTTP, Crypto Pay adapter, worker, full repository CRUD, and real-panel/Xray tests remain incomplete.
-
-## Verification record
-
-On 2026-12-28 the following completed successfully from the repository root:
-
-```powershell
-gofmt -l (Get-ChildItem -Recurse -Filter *.go | ForEach-Object FullName)
-go vet ./...
-go test ./...
-go test -race ./...
-```
-
-The PostgreSQL integration command was not run because Docker Desktop’s Linux-engine pipe was unavailable locally (`docker ...` could not connect to `//./pipe/dockerDesktopLinuxEngine`). This is an environment limitation, not a test failure. CI remains configured to run `go test -tags=integration ./internal/repository` against PostgreSQL 16, and `TESTING.md` remains the execution guide.
+- [!] **High · Distinguish missing panel clients from failed lookups.** `syncNode` can attempt creation after any lookup error. Define verified panel error semantics before changing retry behavior to avoid unnecessary creation requests during outages.
+- [!] **Medium · Reconcile remote invoice creation failures.** Checkout holds a per-user database lock during a bounded provider call. If the remote call succeeds and local persistence fails, a remote invoice may remain untracked. Investigate provider lookup by merchant reference or idempotent creation before automating recovery.
+- [~] **Medium · Align sync reporting.** `payment_applications.sync_status` records the initial attempt. Later worker retries update `node_clients`. Use the latter for current readiness and define when to close historical retry records so operators can distinguish recovered incidents.

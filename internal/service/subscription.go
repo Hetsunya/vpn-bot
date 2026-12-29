@@ -145,17 +145,13 @@ func (s *SubscriptionService) PrepareSubscription(ctx context.Context, user int6
 	if days <= 0 {
 		return nil, fmt.Errorf("prepare subscription: duration must be positive")
 	}
-	server, err := s.servers.GetLeastLoaded(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("prepare subscription: get server: %w", err)
+	if s.publicURL == "" {
+		return nil, errors.New("missing public subscription base URL")
 	}
 	now := s.now().UTC()
-	subID := uuid.NewString()
-	url, err := BuildSubscriptionURL(server.PanelURL, s.subPort, subID)
-	if err != nil {
-		return nil, fmt.Errorf("prepare subscription: build URL: %w", err)
-	}
-	return &model.Subscription{ID: uuid.NewString(), UserTgID: user, ServerID: server.ID, ClientEmail: fmt.Sprintf("sub_%d_%d", user, now.UnixNano()), PanelClientID: uuid.NewString(), SubID: subID, SubscriptionURL: url, ExpiresAt: now.AddDate(0, 0, days), IsActive: true}, nil
+	token := uuid.NewString()
+	id := uuid.NewString()
+	return &model.Subscription{ID: id, UserTgID: user, ClientEmail: "sub_" + id, PanelClientID: uuid.NewString(), SubID: uuid.NewString(), SubscriptionToken: token, SubscriptionURL: s.publicURL + "/subscription/" + token, ExpiresAt: now.AddDate(0, 0, days), IsActive: true, Status: "active", TariffDays: days}, nil
 }
 
 // SyncPaymentSubscription performs the retryable, non-transactional panel
@@ -201,11 +197,13 @@ func (s *SubscriptionService) syncAllNodes(ctx context.Context, sub *model.Subsc
 	if err != nil {
 		return fmt.Errorf("sync nodes: list servers: %w", err)
 	}
+	eligible := 0
 	var failures []string
 	for _, server := range servers {
 		if !server.IsActive {
 			continue
 		}
+		eligible++
 		n := &model.NodeClient{SubscriptionID: sub.ID, ServerID: server.ID, ClientEmail: fmt.Sprintf("sub_%s_n%d", sub.ID[:8], server.ID), PanelClientID: sub.PanelClientID}
 		if n.PanelClientID == "" {
 			n.PanelClientID = uuid.NewString()
@@ -219,6 +217,9 @@ func (s *SubscriptionService) syncAllNodes(ctx context.Context, sub *model.Subsc
 		if err != nil {
 			failures = append(failures, server.Name+": "+err.Error())
 		}
+	}
+	if eligible == 0 {
+		return errors.New("no active nodes")
 	}
 	if len(failures) > 0 {
 		return fmt.Errorf("sync nodes: %s", strings.Join(failures, "; "))
@@ -376,14 +377,22 @@ func (s *SubscriptionService) UnifiedConfigurations(ctx context.Context, token s
 	if err != nil {
 		return nil, err
 	}
+	all, ok := s.servers.(allServersRepository)
+	if !ok {
+		return nil, errors.New("server list unavailable")
+	}
+	servers, err := all.GetAll(ctx)
+	if err != nil {
+		return nil, err
+	}
+	enabled := map[int]bool{}
+	for _, server := range servers {
+		enabled[server.ID] = server.IsActive
+	}
 	out := make([]string, 0, len(nodes))
 	seen := map[string]bool{}
 	for _, n := range nodes {
-		if n.Status != "provisioned" || n.ConfigURI == "" {
-			continue
-		}
-		u, err := url.Parse(n.ConfigURI)
-		if err != nil || u.Scheme != "vless" || u.User == nil || u.Host == "" {
+		if !enabled[n.ServerID] || !usable(n) {
 			continue
 		}
 		if !seen[n.ConfigURI] {
@@ -608,6 +617,9 @@ func (s *SubscriptionService) GetActiveSubscription(
 	}
 
 	sub := subscriptions[0]
+	if s.nodes != nil {
+		return &sub, nil, nil
+	}
 
 	traffic, err := s.panel.GetClientTrafficsContext(
 		c,

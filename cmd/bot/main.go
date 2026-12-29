@@ -18,6 +18,7 @@ import (
 	"vpn-bot/internal/config"
 	"vpn-bot/internal/migrate"
 	"vpn-bot/internal/model"
+	"vpn-bot/internal/payment"
 	"vpn-bot/internal/repository"
 	"vpn-bot/internal/service"
 	"vpn-bot/internal/worker"
@@ -76,22 +77,27 @@ func run() error {
 	subRepo := repository.NewSubRepo(pool)
 	paymentRepo := repository.NewPaymentRepo(pool)
 	nodeClientRepo := repository.NewNodeClientRepo(pool)
-	cryptoClient := crypto.NewClient(cfg.CryptoAPIURL, cfg.CryptoAPIToken)
+	var enabled []payment.PaymentProvider
+	if cfg.CryptoEnabled {
+		enabled = append(enabled, crypto.NewClient(cfg.CryptoAPIURL, cfg.CryptoAPIToken))
+	}
+	providers, err := payment.NewRegistry(enabled...)
+	if err != nil {
+		return err
+	}
 	subService := service.NewSubscriptionService(subRepo, serverRepo, nil, cfg.PanelSubPort, cfg.DefaultSubTrafficGB, nodeClientRepo)
 	subService.SetPublicURL(cfg.PublicBaseURL)
 	subService.SetPanelFactory(func(server model.Server) service.PanelClient {
 		return panel.NewClient(server.PanelURL, server.PanelUsername, server.PanelPassword)
 	})
-	paymentService := service.NewPaymentService(paymentRepo, subService, cryptoClient)
+	paymentService := service.NewPaymentService(paymentRepo, subService, providers)
 	expiredWorker := worker.NewExpiredWorker(subService, time.Hour)
-	telegramBot, err := bot.NewBot(cfg.BOTtoken, subService, paymentService, userRepo, serverRepo, cfg.AdminIDs, cfg.DefaultSubPrice, cfg.DefaultSubDurationDays)
+	telegramBot, err := bot.NewBot(cfg, subService, paymentService, userRepo, serverRepo)
 	if err != nil {
-		return errors.New("Telegram initialization failed; check BOT_TOKEN and connectivity to Telegram")
+		return errors.New("Telegram initialization failed. Check BOT_TOKEN, BOT_USERNAME and connectivity to Telegram")
 	}
-	paymentService.SetPaymentSuccessHandler(
-		telegramBot.SendMySubscription,
-	)
-	webhookServer := bot.NewWebhookServer(cfg.WebhookAddr, paymentService, subService)
+	paymentService.SetPaymentSuccessHandler(telegramBot.PaymentReceived)
+	webhookServer := bot.NewWebhookServer(cfg.WebhookAddr, paymentService, providers, subService)
 	listener, err := net.Listen("tcp", webhookServer.Address())
 	if err != nil {
 		return fmt.Errorf("listen on WEBHOOK_ADDR: %w", err)

@@ -30,6 +30,8 @@ func NewSubRepo(db *pgxpool.Pool) SubRepo { return &subRepo{db} }
 
 const subscriptionColumns = `id,user_tg_id,server_id,client_email,panel_client_id,sub_id,subscription_url,expires_at,is_active`
 
+const subscriptionRead = `id,user_tg_id,COALESCE(server_id,0),client_email,panel_client_id,COALESCE(sub_id,''),COALESCE(subscription_url,''),expires_at,is_active`
+
 func (r *subRepo) Create(c context.Context, s *model.Subscription) error {
 	_, e := r.db.Exec(c, `INSERT INTO subscriptions (`+subscriptionColumns+`) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`, s.ID, s.UserTgID, s.ServerID, s.ClientEmail, s.PanelClientID, s.SubID, s.SubscriptionURL, s.ExpiresAt, s.IsActive)
 	if e != nil {
@@ -38,19 +40,27 @@ func (r *subRepo) Create(c context.Context, s *model.Subscription) error {
 	return nil
 }
 func (r *subRepo) GetByID(c context.Context, id string) (*model.Subscription, error) {
-	return r.one(c, `SELECT `+subscriptionColumns+` FROM subscriptions WHERE id=$1`, id)
+	return r.one(c, `SELECT `+subscriptionRead+` FROM subscriptions WHERE id=$1`, id)
 }
 func (r *subRepo) GetLatestByUserID(c context.Context, id int64) (*model.Subscription, error) {
-	return r.one(c, `SELECT `+subscriptionColumns+` FROM subscriptions WHERE user_tg_id=$1 ORDER BY is_active DESC,expires_at DESC LIMIT 1`, id)
+	s := &model.Subscription{}
+	err := r.db.QueryRow(c, `SELECT `+subscriptionRead+`,subscription_token,status FROM subscriptions WHERE user_tg_id=$1 ORDER BY is_active DESC,expires_at DESC LIMIT 1`, id).Scan(&s.ID, &s.UserTgID, &s.ServerID, &s.ClientEmail, &s.PanelClientID, &s.SubID, &s.SubscriptionURL, &s.ExpiresAt, &s.IsActive, &s.SubscriptionToken, &s.Status)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return s, nil
 }
 func (r *subRepo) GetByClientEmail(c context.Context, v string) (*model.Subscription, error) {
-	return r.one(c, `SELECT `+subscriptionColumns+` FROM subscriptions WHERE client_email=$1`, v)
+	return r.one(c, `SELECT `+subscriptionRead+` FROM subscriptions WHERE client_email=$1`, v)
 }
 func (r *subRepo) GetBySubID(c context.Context, v string) (*model.Subscription, error) {
-	return r.one(c, `SELECT `+subscriptionColumns+` FROM subscriptions WHERE sub_id=$1`, v)
+	return r.one(c, `SELECT `+subscriptionRead+` FROM subscriptions WHERE sub_id=$1`, v)
 }
 func (r *subRepo) GetByToken(c context.Context, v string) (*model.Subscription, error) {
-	return r.one(c, `SELECT `+subscriptionColumns+` FROM subscriptions WHERE subscription_token=$1 AND is_active=TRUE AND status='active' AND expires_at>NOW()`, v)
+	return r.one(c, `SELECT `+subscriptionRead+` FROM subscriptions WHERE subscription_token=$1 AND is_active=TRUE AND status='active' AND expires_at>NOW()`, v)
 }
 func (r *subRepo) one(c context.Context, q string, a any) (*model.Subscription, error) {
 	s := &model.Subscription{}
@@ -64,13 +74,13 @@ func (r *subRepo) one(c context.Context, q string, a any) (*model.Subscription, 
 	return s, nil
 }
 func (r *subRepo) GetActiveByUserID(c context.Context, id int64) ([]model.Subscription, error) {
-	return r.many(c, `SELECT `+subscriptionColumns+` FROM subscriptions WHERE user_tg_id=$1 AND is_active=TRUE AND expires_at>NOW() AND sub_id IS NOT NULL ORDER BY expires_at`, id)
+	return r.many(c, `SELECT `+subscriptionRead+` FROM subscriptions WHERE user_tg_id=$1 AND is_active=TRUE AND status='active' AND expires_at>NOW() ORDER BY expires_at`, id)
 }
 func (r *subRepo) GetActiveAll(c context.Context) ([]model.Subscription, error) {
-	return r.many(c, `SELECT `+subscriptionColumns+` FROM subscriptions WHERE is_active=TRUE AND status='active' AND expires_at>NOW()`)
+	return r.many(c, `SELECT `+subscriptionRead+` FROM subscriptions WHERE is_active=TRUE AND status='active' AND expires_at>NOW()`)
 }
 func (r *subRepo) GetExpired(c context.Context, n time.Time) ([]model.Subscription, error) {
-	return r.many(c, `SELECT `+subscriptionColumns+` FROM subscriptions WHERE is_active=TRUE AND expires_at<=$1 ORDER BY expires_at`, n)
+	return r.many(c, `SELECT `+subscriptionRead+` FROM subscriptions WHERE is_active=TRUE AND expires_at<=$1 ORDER BY expires_at`, n)
 }
 func (r *subRepo) many(c context.Context, q string, a ...any) ([]model.Subscription, error) {
 	rows, e := r.db.Query(c, q, a...)
@@ -92,7 +102,7 @@ func (r *subRepo) many(c context.Context, q string, a ...any) ([]model.Subscript
 	return out, nil
 }
 func (r *subRepo) Update(c context.Context, s *model.Subscription) error {
-	x, e := r.db.Exec(c, `UPDATE subscriptions SET user_tg_id=$1,server_id=$2,client_email=$3,panel_client_id=$4,sub_id=$5,subscription_url=$6,expires_at=$7,is_active=$8,updated_at=NOW() WHERE id=$9`, s.UserTgID, s.ServerID, s.ClientEmail, s.PanelClientID, s.SubID, s.SubscriptionURL, s.ExpiresAt, s.IsActive, s.ID)
+	x, e := r.db.Exec(c, `UPDATE subscriptions SET user_tg_id=$1,server_id=NULLIF($2,0),client_email=$3,panel_client_id=$4,sub_id=$5,subscription_url=$6,expires_at=$7,is_active=$8,updated_at=NOW() WHERE id=$9`, s.UserTgID, s.ServerID, s.ClientEmail, s.PanelClientID, s.SubID, s.SubscriptionURL, s.ExpiresAt, s.IsActive, s.ID)
 	if e != nil {
 		return fmt.Errorf("update subscription: %w", e)
 	}

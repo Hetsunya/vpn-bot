@@ -31,6 +31,6 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: '1.23.x'
-      - run: go test -count=1 -tags=integration ./internal/repository ./internal/migrate
+      - run: go test -count=1 -tags=integration ./internal/repository ./internal/migrate ./internal/service
         env:
           TEST_POSTGRES_DSN: postgres://vpn_test:vpn_test@localhost:5432/vpn_test?sslmode=disable

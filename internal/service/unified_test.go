@@ -46,7 +46,7 @@ func (u unifiedNodes) UpdateSync(context.Context, *model.NodeClient, error, stri
 func (u unifiedNodes) MarkRevoking(context.Context, string) error                         { return nil }
 
 func TestUnifiedConfigurationsFiltersUnprovisionedAndInvalidURIs(t *testing.T) {
-	s := NewSubscriptionService(unifiedSubs{sub: &model.Subscription{ID: "s"}}, oneServer{}, nil, 2096, 0, unifiedNodes{nodes: []model.NodeClient{{Status: "provisioned", ConfigURI: "vless://uuid@node.example:443?security=reality#Node"}, {Status: "retry", ConfigURI: "vless://bad@retry:443"}, {Status: "provisioned", ConfigURI: "not-a-uri"}}})
+	s := NewSubscriptionService(unifiedSubs{sub: &model.Subscription{ID: "s"}}, multiServers{items: []model.Server{{ID: 1, IsActive: true}, {ID: 2}}}, nil, 2096, 0, unifiedNodes{nodes: []model.NodeClient{{ServerID: 2, Status: "provisioned", ConfigURI: "vless://uuid@disabled:443"}, {ServerID: 1, Status: "provisioned", ConfigURI: "vless://uuid@node.example:443?security=reality#Node"}, {ServerID: 1, Status: "retry", ConfigURI: "vless://bad@retry:443"}, {ServerID: 1, Status: "provisioned", ConfigURI: "not-a-uri"}}})
 	got, err := s.UnifiedConfigurations(context.Background(), "secret")
 	if err != nil || len(got) != 1 {
 		t.Fatalf("configs=%v err=%v", got, err)

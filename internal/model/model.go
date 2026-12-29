@@ -55,34 +55,48 @@ type NodeClient struct {
 }
 
 type Payment struct {
-	ID        string          `db:"id"`
-	Provider  string          `db:"provider"`
-	UserTgID  int64           `db:"user_tg_id"`
-	InvoiceID int64           `db:"invoice_id"`
-	Amount    decimal.Decimal `db:"amount"`
-	Asset     string          `db:"asset"`
-	Status    string          `db:"status"`
-	CreatedAt time.Time       `db:"created_at"`
-	PaidAt    *time.Time      `db:"paid_at"`
+	ID           string          `db:"id"`
+	Provider     string          `db:"provider"`
+	UserTgID     int64           `db:"user_tg_id"`
+	InvoiceID    string          `db:"invoice_id"`
+	DurationDays int             `db:"duration_days"`
+	PayURL       string          `db:"pay_url"`
+	ExpiresAt    *time.Time      `db:"expires_at"`
+	MessageID    int             `db:"invoice_message_id"`
+	Amount       decimal.Decimal `db:"amount"`
+	Asset        string          `db:"asset"`
+	Status       string          `db:"status"`
+	CreatedAt    time.Time       `db:"created_at"`
+	PaidAt       *time.Time      `db:"paid_at"`
 }
 
-// PaymentConfirmation is the provider-neutral result of looking up a payment
-// with the provider, rather than trusting a webhook body.
+// InvoiceStatus is the provider-independent result of an invoice lookup.
+type InvoiceStatus string
+
+const (
+	Awaiting  InvoiceStatus = "awaiting"
+	Confirmed InvoiceStatus = "paid"
+	Expired   InvoiceStatus = "expired"
+)
+
 type PaymentConfirmation struct {
-	ProviderPaymentID int64
-	Status            string
+	ProviderPaymentID string
+	Status            InvoiceStatus
 	Amount            decimal.Decimal
 	Asset             string
-	Payload           string
+	Reference         string
+	LegacyUser        int64
+	LegacyDays        int
 }
 
 // PaymentApplication is the durable boundary between a confirmed payment and
 // eventual access provisioning. A payment has at most one application.
 type PaymentApplication struct {
-	PaymentID     string
-	Subscription  Subscription
-	CreateClient  bool
-	SyncStatus    string
-	SyncAttempts  int
-	LastSyncError string
+	PaymentID        string
+	InvoiceMessageID int
+	Subscription     Subscription
+	CreateClient     bool
+	SyncStatus       string
+	SyncAttempts     int
+	LastSyncError    string
 }

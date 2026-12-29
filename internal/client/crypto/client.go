@@ -4,10 +4,13 @@ package crypto
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
-	"log"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -15,7 +18,9 @@ import (
 	"time"
 
 	"github.com/shopspring/decimal"
+
 	"vpn-bot/internal/model"
+	"vpn-bot/internal/payment"
 )
 
 type Client struct {
@@ -24,63 +29,102 @@ type Client struct {
 	httpClient *http.Client
 }
 
-// GetPaymentConfirmationContext looks up an invoice at Crypto Pay and returns
-// only the provider-neutral fields the payment service needs to validate it.
-func (c *Client) GetPaymentConfirmationContext(ctx context.Context, invoiceID int64) (*model.PaymentConfirmation, error) {
-	invoice, err := c.GetInvoiceContext(ctx, invoiceID)
+func (c *Client) Method() payment.Method {
+	return payment.Method{ID: "cryptobot", Name: "Crypto Bot", Currency: "USDT", ReturnButton: true, Instructions: "Оплатите счёт в Crypto Bot. Нажмите «Вернуться» или проверьте оплату здесь."}
+}
+
+func (c *Client) Lookup(ctx context.Context, id string) (*model.PaymentConfirmation, error) {
+	numeric, err := strconv.ParseInt(id, 10, 64)
+	if err != nil || numeric <= 0 {
+		return nil, errors.New("invalid invoice ID")
+	}
+	inv, err := c.GetInvoiceContext(ctx, numeric)
 	if err != nil {
 		return nil, err
 	}
-	amount, err := decimal.NewFromString(invoice.Amount)
+	amount, err := decimal.NewFromString(inv.Amount)
 	if err != nil {
-		return nil, fmt.Errorf("parse invoice amount: %w", err)
+		return nil, errors.New("invalid invoice amount")
 	}
-	return &model.PaymentConfirmation{ProviderPaymentID: invoice.InvoiceID, Status: invoice.Status, Amount: amount, Asset: invoice.Asset, Payload: invoice.Payload}, nil
+	out := &model.PaymentConfirmation{ProviderPaymentID: strconv.FormatInt(inv.InvoiceID, 10), Asset: inv.Asset, Amount: amount, Reference: inv.Payload}
+	switch inv.Status {
+	case "active":
+		out.Status = model.Awaiting
+	case "paid":
+		out.Status = model.Confirmed
+	case "expired":
+		out.Status = model.Expired
+	default:
+		return nil, errors.New("unknown invoice status")
+	}
+	if strings.HasPrefix(inv.Payload, "{") {
+		var legacy struct {
+			User int64 `json:"tg_id"`
+			Days int   `json:"duration_days"`
+		}
+		if err := json.Unmarshal([]byte(inv.Payload), &legacy); err != nil {
+			return nil, errors.New("invalid legacy payload")
+		}
+		out.LegacyUser, out.LegacyDays = legacy.User, legacy.Days
+	}
+	return out, nil
+}
+
+func (c *Client) VerifyWebhook(h http.Header, body []byte) (string, error) {
+	sig, err := hex.DecodeString(h.Get("Crypto-Pay-API-Signature"))
+	key := sha256.Sum256([]byte(c.apiToken))
+	mac := hmac.New(sha256.New, key[:])
+	mac.Write(body)
+	if err != nil || c.apiToken == "" || !hmac.Equal(sig, mac.Sum(nil)) {
+		return "", errors.New("invalid webhook signature")
+	}
+	var event struct {
+		Type    string  `json:"update_type"`
+		Payload Invoice `json:"payload"`
+	}
+	if json.Unmarshal(body, &event) != nil || event.Type != "invoice_paid" || event.Payload.Status != "paid" || event.Payload.InvoiceID <= 0 {
+		return "", errors.New("invalid webhook event")
+	}
+	return strconv.FormatInt(event.Payload.InvoiceID, 10), nil
 }
 
 // Invoice is the part of a Crypto Pay invoice needed by the application.
 type Invoice struct {
-	InvoiceID int64  `json:"invoice_id"`
-	Status    string `json:"status"`
-	Asset     string `json:"asset"`
-	Amount    string `json:"amount"`
-	Payload   string `json:"payload"`
-	PayURL    string `json:"bot_invoice_url"`
+	InvoiceID  int64      `json:"invoice_id"`
+	Status     string     `json:"status"`
+	Asset      string     `json:"asset"`
+	Amount     string     `json:"amount"`
+	Payload    string     `json:"payload"`
+	Expiration *time.Time `json:"expiration_date"`
+	PayURL     string     `json:"bot_invoice_url"`
 }
 
 func NewClient(baseURL, apiToken string) *Client {
-	return &Client{baseURL: strings.TrimRight(baseURL, "/"), apiToken: apiToken, httpClient: &http.Client{Timeout: 10 * time.Second}}
+	return &Client{baseURL: strings.TrimRight(baseURL, "/"), apiToken: apiToken, httpClient: &http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 }
 
-func (c *Client) CreateInvoice(asset, amount, description, payload string) (int64, string, error) {
-	return c.CreateInvoiceContext(context.Background(), asset, amount, description, payload)
-}
-
-func (c *Client) CreateInvoiceContext(ctx context.Context, asset, amount, description, payload string) (int64, string, error) {
-	body, err := json.Marshal(struct {
-		Asset       string `json:"asset"`
-		Amount      string `json:"amount"`
-		Description string `json:"description"`
-		Payload     string `json:"payload"`
-	}{asset, amount, description, payload})
-	if err != nil {
-		return 0, "", fmt.Errorf("marshal create invoice request: %w", err)
+func (c *Client) Create(ctx context.Context, r payment.Request) (payment.Invoice, error) {
+	fields := map[string]any{"asset": r.Currency, "amount": r.Amount.StringFixed(2), "description": "VPN Subscription", "payload": r.Reference, "expires_in": 3600}
+	if r.ReturnURL != "" {
+		fields["paid_btn_name"] = "callback"
+		fields["paid_btn_url"] = r.ReturnURL
 	}
-
+	body, err := json.Marshal(fields)
+	if err != nil {
+		return payment.Invoice{}, err
+	}
 	var response struct {
-		OK        bool    `json:"ok"`
-		Result    Invoice `json:"result"`
-		Error     string  `json:"error"`
-		ErrorCode int     `json:"error_code"`
+		OK     bool    `json:"ok"`
+		Result Invoice `json:"result"`
 	}
 	if err := c.doJSON(ctx, http.MethodPost, "/createInvoice", body, &response); err != nil {
-		return 0, "", fmt.Errorf("create invoice: %w", err)
+		return payment.Invoice{}, err
 	}
-	if !response.OK {
-		return 0, "", fmt.Errorf("create invoice: API error %d: %s", response.ErrorCode, response.Error)
+	inv := response.Result
+	if !response.OK || inv.InvoiceID <= 0 {
+		return payment.Invoice{}, errors.New("invoice creation rejected")
 	}
-	log.Printf("crypto: created invoice %d", response.Result.InvoiceID)
-	return response.Result.InvoiceID, response.Result.PayURL, nil
+	return payment.Invoice{ID: strconv.FormatInt(inv.InvoiceID, 10), URL: inv.PayURL, ExpiresAt: inv.Expiration}, nil
 }
 
 func (c *Client) GetInvoice(invoiceID int64) (*Invoice, error) {
@@ -131,7 +175,7 @@ func (c *Client) doJSON(ctx context.Context, method, path string, body []byte, d
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		return cryptoResponseError(resp)
+		return fmt.Errorf("provider HTTP status %d", resp.StatusCode)
 	}
 	if err := json.NewDecoder(resp.Body).Decode(destination); err != nil {
 		return fmt.Errorf("decode response: %w", err)
@@ -151,9 +195,4 @@ func decodeInvoiceItems(raw json.RawMessage) ([]Invoice, error) {
 		return nil, err
 	}
 	return result.Items, nil
-}
-
-func cryptoResponseError(resp *http.Response) error {
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
-	return fmt.Errorf("unexpected HTTP status %s: %s", resp.Status, strings.TrimSpace(string(body)))
 }

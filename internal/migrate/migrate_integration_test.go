@@ -96,6 +96,7 @@ func TestLegacy(t *testing.T) {
 			}
 			exec(t, ctx, p, "INSERT INTO users(tg_id) VALUES(42)")
 			if version == 5 {
+				exec(t, ctx, p, "INSERT INTO payments(user_tg_id,invoice_id,amount,asset,status) VALUES(42,1234567890123,1.25,'USDT','paid')")
 				exec(t, ctx, p, "CREATE TABLE schema_migrations(version TEXT PRIMARY KEY, applied_at timestamp NOT NULL DEFAULT current_timestamp)")
 			}
 			requireError(t, Apply(ctx, p, dir), fmt.Sprintf("-baseline %d", version))
@@ -108,6 +109,9 @@ func TestLegacy(t *testing.T) {
 				t.Fatal(err)
 			}
 			check(t, ctx, p, "SELECT EXISTS(SELECT FROM users WHERE tg_id=42) AND to_regclass('node_clients') IS NOT NULL")
+			if version == 5 {
+				check(t, ctx, p, "SELECT count(*)=1 FROM payments WHERE user_tg_id=42 AND invoice_id='1234567890123' AND provider='cryptobot' AND amount=1.25 AND status='paid' AND duration_days IS NULL")
+			}
 		})
 	}
 	t.Run("previous runner", func(t *testing.T) {

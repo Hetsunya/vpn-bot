@@ -1,10 +1,10 @@
 # VPN Bot
 
-A Go Telegram bot that sells one VPN entitlement per user and distributes it across every active, independently managed 3x-ui node. Payments are verified through Crypto Pay and recorded idempotently in PostgreSQL.
+A Go Telegram bot that sells one VPN entitlement per user and distributes it across every active, independently managed 3x-ui node. The checkout service verifies invoices with the selected provider and applies each payment once in PostgreSQL. Crypto Pay is the first production adapter.
 
 ## Features
 
-- Telegram tariff and Crypto Pay purchase flow.
+- Russian Telegram menus, provider selection, invoice status checks and a post-payment receipt.
 - One logical subscription per user; renewals extend its expiry.
 - Per-node 3x-ui clients with durable `pending`, `retry`, `provisioned`, `revoking`, and `revoked` state.
 - A stable, opaque unified subscription URL that returns valid provisioned VLESS/Reality URI lines.
@@ -15,9 +15,15 @@ A Go Telegram bot that sells one VPN entitlement per user and distributes it acr
 ```mermaid
 flowchart LR
   TG[Telegram] --> Bot
-  Bot --> Pay[Crypto Pay]
-  Pay --> WH[Webhook]
-  WH --> DB[(PostgreSQL)]
+  Bot --> Checkout[Payment service]
+  Checkout --> Registry[Enabled providers]
+  Registry --> Pay[Crypto Pay adapter]
+  Pay -->|optional signed event| WH[Webhook verifier]
+  WH --> Checkout
+  Checkout --> DB[(PostgreSQL)]
+  Checkout --> Provision[Subscription service]
+  Provision --> N1
+  Provision --> N2
   DB --> Worker[Node reconciliation]
   Worker --> N1[3x-ui node A]
   Worker --> N2[3x-ui node B]
@@ -29,6 +35,54 @@ flowchart LR
 
 On a confirmed payment the database transaction creates or extends the entitlement exactly once. Provisioning then runs independently for every active server. Success on one server is retained if another server fails; the worker retries pending/retry rows. New active servers are synced to every unexpired entitlement on the worker's next pass. Expiry marks all node clients for revocation; failed revocations remain tracked.
 
+## Checkout and Telegram navigation
+
+Use a private chat with the bot. `/start` opens the main menu. Choose **Выбрать тариф** (or **Продлить подписку**), then a term, a payment method and **Оплатить**. The offered terms use multiples of `DEFAULT_SUB_DURATION_DAYS`. Prices use decimal arithmetic and the configured base price with the displayed term discounts. The tariff covers every active node.
+
+```mermaid
+sequenceDiagram
+  participant U as Telegram user
+  participant B as Bot
+  participant S as Payment service
+  participant P as Selected provider
+  participant DB as PostgreSQL
+  U->>B: Choose plan and method
+  B->>S: Request invoice
+  S->>P: Create with random reference and optional return URL
+  S->>DB: Save provider, invoice, owner, price and duration
+  B-->>U: Payment URL and check button
+  U->>P: Pay
+  alt Return link or manual check
+    U->>B: /start pay_UUID or Проверить оплату
+    B->>S: Check owner and reference
+  else Signed webhook
+    P->>S: Adapter verifies signature and identifies invoice
+  end
+  S->>P: Look up invoice directly
+  P-->>S: ID, status, reference, amount and currency
+  opt Verified payment
+    S->>DB: Lock and apply once
+    opt First successful commit
+      S->>B: Send receipt and update invoice
+      S->>S: Synchronize nodes
+      S->>B: Refresh receipt with available access
+    end
+  end
+```
+
+- A PostgreSQL advisory lock serializes checkout per buyer. Repeated taps reuse the same open, unexpired invoice for two minutes when method, amount, currency and duration match. A later invoice is a separate purchase. If you leave checkout, use **Проверить последний счёт** in the main menu to check the latest open invoice created within 24 hours. A check can still confirm a payment made before expiry.
+- New invoices use a random local payment UUID. The return link has the form `https://t.me/<bot_username>?start=pay_<uuid>`. It carries no subscription token. Only the owner may ask the bot to check that payment. Neither the link nor the webhook grants access. The service requires the provider's confirmed status, matching invoice, reference, amount and currency. Unpaid, expired and temporarily unverifiable invoices have separate screens.
+- The [Crypto Pay adapter](https://help.send.tg/en/articles/10279948-crypto-pay-api) requests a one-hour USDT invoice with `paid_btn_name=callback` and `paid_btn_url` set to the Telegram return link. For automatic updates configure a public HTTPS POST endpoint at `/webhook/cryptobot`. Preserve the exact request body and `Crypto-Pay-API-Signature` header through your proxy. The adapter verifies the HMAC before looking up the invoice. The body limit is 1 MiB.
+- Only the transaction winner attempts a proactive receipt. It edits the tracked invoice when possible and updates the receipt after provisioning. Telegram delivery is best effort. If a send fails or the process stops after commit, open **Моя подписка**. The worker retries node setup hourly. **Обновить** reads the latest saved state. It does not charge the buyer or trigger another extension.
+- The bot escapes dynamic HTML, uses UTC dates, acknowledges callback queries, edits the current screen and falls back to a new message if editing fails. Unchanged edits are ignored. Use **Назад** or **Главное меню** to navigate. Old buttons can be replaced by sending `/start`. Admin actions require an ID in `ADMIN_IDS`.
+- **Серверы** displays active node names and the user's provisioned access. It does not measure live connectivity. **Моя подписка** shows remaining time, traffic limit per node and a single URL once at least one node is usable. The [Telegram copy button](https://core.telegram.org/bots/api#copytextbutton) is included for URLs up to 256 characters. The URL is also selectable as text.
+
+### Adding a payment method
+
+Implement `payment.PaymentProvider` in a new adapter under `internal/client`. Supply a stable method ID (1–24 lowercase letters, digits, underscores or hyphens), display name, instructions, settlement currency and return-button capability. `Create` returns an opaque external ID, HTTPS payment URL and optional expiry. `Lookup` retrieves the invoice directly and normalizes it to awaiting, confirmed or expired with its merchant reference, ID, decimal amount and currency. Prices have two decimal places. Set `Method.UnitPrice` when a method needs a different base price in its currency. Otherwise the method uses `DEFAULT_SUB_PRICE`. There is no automatic currency conversion.
+
+Only adapters supporting signed HTTP notifications implement `payment.WebhookVerifier`. The server mounts `POST /webhook/<method-id>` for those adapters alone. Register the configured instance in `cmd/bot/main.go` and add adapter contract tests. The registry supplies the method keyboard and verifier routes. The subscription service never selects a payment method. The tests exercise two mock providers with the same external ID.
+
 ## Unified subscription endpoint
 
 The bot returns `PUBLIC_BASE_URL/subscription/<opaque UUID>`. `GET` of this URL checks that the entitlement is active and unexpired, then returns newline-separated VLESS URI lines for node clients in `provisioned` state. The endpoint never forwards panel responses, credentials, or administrative URLs. Invalid stored URIs and non-provisioned clients are omitted. The token is an unguessable bearer credential: do not log or publish it.
@@ -39,6 +93,8 @@ The VLESS URI is generated from the configured 3x-ui Reality inbound (`publicKey
 
 ```
 cmd/bot/              application composition
+internal/bot/         Telegram handlers, HTML screens and HTTP routes
+internal/payment/     provider interfaces and registry
 internal/service/     payment and entitlement lifecycle
 internal/repository/  PostgreSQL repositories
 internal/client/      Crypto Pay and 3x-ui adapters
@@ -48,7 +104,7 @@ migrations/           versioned PostgreSQL schema
 
 ## Configuration
 
-For a new checkout, run `Copy-Item .env.example .env` once and edit the copy. Keep an existing `.env`. Supply `BOT_TOKEN`, `DB_PASSWORD` and `CRYPTO_API_TOKEN`. Review the other values before starting.
+For a new checkout, run `Copy-Item .env.example .env` once and edit the copy. Keep an existing `.env`. Supply `BOT_TOKEN`, `DB_PASSWORD` and, with the default provider enabled, `CRYPTO_API_TOKEN`. Review the other values before starting.
 
 | Setting | Local Go | Docker Compose |
 | --- | --- | --- |
@@ -62,9 +118,24 @@ Inside the bot container, `localhost` points back to the bot. Compose sets the d
 
 Go looks for `.env` beside the executable and its `migrations/` directory, falling back to the project root located from the source for `go run`. To select another local file set `BOT_ENV_FILE` to an absolute path. Process variables override file values. Compose uses shell values before the project `.env` for interpolated variables. Use the canonical keys throughout if mixing environments. After changing Compose variables run `docker compose up -d` to recreate affected containers.
 
-Startup validates the database settings, `BOT_TOKEN`, `CRYPTO_API_URL`, `CRYPTO_API_TOKEN`, `DEFAULT_SUB_PRICE`, and `PUBLIC_BASE_URL` before connecting. Crypto Pay also accepts `CRYPTOBOT_API_URL` and `CRYPTOBOT_TOKEN`. The duration defaults to 30 days and `DEFAULT_SUB_TRAFFIC_GB=0` means unlimited traffic. `ADMIN_IDS` is a comma-separated list of Telegram IDs.
+Startup validates database settings, `BOT_TOKEN`, `DEFAULT_SUB_PRICE`, `PUBLIC_BASE_URL` and enabled provider credentials before connecting. Crypto Pay also accepts `CRYPTOBOT_API_URL` and `CRYPTOBOT_TOKEN`. The duration defaults to 30 days and `DEFAULT_SUB_TRAFFIC_GB=0` means unlimited traffic. `ADMIN_IDS` is a comma-separated list of Telegram IDs.
 
-Use an absolute HTTP(S) base URL without credentials, query or fragment. Localhost works on the same machine only. Remote subscribers need a publicly reachable HTTPS address routed to the bot. Configure Crypto Pay to POST to `/webhook/cryptobot` on that public host. Telegram uses long polling.
+Use an absolute HTTP(S) base URL without credentials, query or fragment. Localhost works on the same machine only. Remote subscribers need a publicly reachable HTTPS address routed to the bot. Telegram uses long polling. Run just one poller per bot token.
+
+| Setting | Behavior |
+| --- | --- |
+| `BOT_USERNAME` | Optional. Defaults to Telegram's `getMe` username. An explicit value, with or without `@`, must match. The displayed brand uses the bot's Telegram display name. |
+| `SUPPORT_URL` | Optional HTTPS link, for example `https://t.me/your_support`. Leave empty to hide support. |
+| `CRYPTO_ENABLED` | Defaults to `true`. When false, removes this method, its verification and its webhook. Settle outstanding invoices before disabling it. With no methods the bot still serves existing subscriptions. |
+| `CRYPTO_API_URL`, `CRYPTO_API_TOKEN` | Required when enabled. Use a matching app token and API host. The example uses the **live** host. |
+
+### Local checkout test without a public webhook
+
+1. Use a separate Telegram bot from BotFather and an isolated database. Keep production credentials and invoice history separate from testnet. Set `BOT_TOKEN`, leave `BOT_USERNAME` empty or use this test bot's username, and set `PUBLIC_BASE_URL=http://localhost:8080`.
+2. Create a test app in [Crypto Testnet Bot](https://t.me/CryptoTestnetBot). Set `CRYPTO_ENABLED=true`, `CRYPTO_API_URL=https://testnet-pay.crypt.bot/api` and `CRYPTO_API_TOKEN` to the **test** app token. Leave its webhook unset. Use test funds only.
+3. Start the bot with the local or Docker commands below. Optionally add a disposable 3x-ui node with `/admin`. Without a working node you can verify payment, the saved expiry and retry status.
+4. Send `/start`, select a plan and Crypto Bot, and press **Проверить оплату** before paying. Expect an awaiting invoice. Pay in testnet and follow the return button. Press **Start** if Telegram asks. Verify one receipt and the subscription expiry. Reopen the link and check that expiry stays the same.
+5. For a second purchase, return manually to the invoice chat after paying and press **Проверить оплату** instead. Verify a single renewal and the same subscription URL if already available. Try **Серверы**, **Как подключиться** and **Обновить**. A phone cannot fetch the development machine's localhost URL. Use a reachable HTTPS base URL for remote imports.
 
 ### Configuring nodes
 
@@ -110,7 +181,9 @@ From `cmd/bot`, `go run .` uses the same root configuration and SQL files. For a
 
 The runner locks one PostgreSQL session with advisory key `918273645` before initializing `schema_migrations`. It reads only `N_description.up.sql` files in numeric order. Each file and its history insert commit in the same transaction. The filename is the version key. SHA-256 covers the file contents after CRLF to LF normalization. Duplicate numeric versions, gaps in recorded history, missing files and changed checksums stop startup. The lock spans all commits and is released before service initialization.
 
-For a new migration add the next higher version, for example `migrations/00006_description.up.sql`. Use transactional SQL without explicit transaction control. Leave applied files unchanged. Review data updates, test a fresh install and an upgrade, then rebuild the image. Down migrations never run automatically.
+For a new migration add the next higher version, for example `migrations/00007_description.up.sql`. Use transactional SQL without explicit transaction control. Leave applied files unchanged. Review data updates, test a fresh install and an upgrade, then rebuild the image. Down migrations never run automatically.
+
+Migration `00006_payment_checkout.up.sql` converts external invoice IDs to text, retains uniqueness on `(provider, invoice_id)` and adds nullable duration, checkout URL, provider expiry and Telegram message ID. It preserves payment history and the existing `payment_applications` key. Back up before upgrading and allow for a table lock during conversion. Stop the old binary before applying it. Legacy invoices use the provider's original user/duration payload during verification. Old Telegram messages do not gain new buttons retroactively.
 
 ### Adopt a database created before migration tracking
 
@@ -168,7 +241,7 @@ Use a dedicated PostgreSQL instance for integration tests. A separate Compose pr
 ```powershell
 docker compose -p vpn-bot-tests -f docker-compose.test.yml up -d --wait
 $env:TEST_POSTGRES_DSN='postgres://vpn_test:vpn_test@localhost:54329/vpn_test?sslmode=disable'
-go test -count=1 -tags=integration ./internal/migrate ./internal/repository
+go test -count=1 -tags=integration ./internal/migrate ./internal/repository ./internal/service
 Remove-Item Env:TEST_POSTGRES_DSN
 docker compose -p vpn-bot-tests -f docker-compose.test.yml down
 ```
@@ -186,4 +259,4 @@ docker compose -p vpn-bot-tests -f docker-compose.test.yml down
 - **Missing configuration:** fill every variable named by the startup error. The old empty-credential PostgreSQL error occurs when configuration was not loaded/validated; it is now prevented before connection.
 - **Migration failed:** inspect `docker compose logs bot`; migrations are transactional and are never marked applied after a failure.
 - **No configurations returned:** check entitlement expiry, node-client status, the node panel credentials/inbound ID, and worker logs. A failed node does not hide configurations from healthy nodes.
-- **Bot runs but cannot provision:** configure an active server record. A running bot does not require a live panel, but a purchase does.
+- **Bot runs but cannot provision:** configure an active server record. Payment can succeed with zero working nodes. Access becomes usable when synchronization succeeds.

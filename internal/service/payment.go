@@ -2,242 +2,198 @@ package service
 
 import (
 	"context"
-	"encoding/json"
-	"fmt"
-	"io"
+	"errors"
 	"log"
+	"net/url"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/shopspring/decimal"
-
 	"vpn-bot/internal/model"
+	"vpn-bot/internal/payment"
+	"vpn-bot/internal/repository"
 )
 
-const defaultPaymentAsset = "USDT"
-
 type PaymentRepository interface {
-	Create(context.Context, *model.Payment) error
-	GetByInvoiceID(context.Context, int64) (*model.Payment, error)
-	Update(context.Context, *model.Payment) error
-	GetByProviderInvoiceID(context.Context, string, int64) (*model.Payment, error)
-	ClaimProcessing(context.Context, string, int64) (*model.Payment, bool, error)
-	MarkPaid(context.Context, string) error
-	ReleaseProcessing(context.Context, string) error
+	AtomicPaymentRepository
+	GetByID(context.Context, string) (*model.Payment, error)
+	RecentInvoice(context.Context, int64) (*model.Payment, error)
+	GetByProviderInvoiceID(context.Context, string, string) (*model.Payment, error)
+	Checkout(context.Context, *model.Payment, func() error) (*model.Payment, error)
+	LeaveInvoice(context.Context, int64, int) error
+	SetInvoiceMessage(context.Context, string, int64, int) error
+	Expire(context.Context, string) error
 }
-
-// AtomicPaymentRepository is implemented by the PostgreSQL repository. It is
-// deliberately optional so small unit-test doubles need not emulate SQL.
 type AtomicPaymentRepository interface {
-	ApplyConfirmedPayment(context.Context, string, int64, int, time.Time, *model.Subscription) (*model.PaymentApplication, bool, error)
+	ApplyConfirmedPayment(context.Context, string, string, int, time.Time, *model.Subscription) (*model.PaymentApplication, bool, error)
 	MarkAccessSync(context.Context, string, error) error
 }
-
 type PaymentSubscriptionSyncer interface {
 	PrepareSubscription(context.Context, int64, int) (*model.Subscription, error)
 	SyncPaymentSubscription(context.Context, *model.Subscription, bool) error
 }
-
-type CryptoClient interface {
-	CreateInvoiceContext(context.Context, string, string, string, string) (int64, string, error)
-	GetPaymentConfirmationContext(context.Context, int64) (*model.PaymentConfirmation, error)
-}
-
-type SubscriptionCreator interface {
-	CreateSubscription(context.Context, int64, int) (string, error)
-}
-
 type PaymentService struct {
-	payments         PaymentRepository
-	subscriptions    SubscriptionCreator
-	crypto           CryptoClient
-	now              func() time.Time
-	onPaymentSuccess func(int64) error
+	payments      PaymentRepository
+	subscriptions PaymentSubscriptionSyncer
+	providers     *payment.Registry
+	notify        func(context.Context, model.Payment) func()
 }
 
-func (s *PaymentService) SetPaymentSuccessHandler(
-	handler func(int64) error,
-) {
-	s.onPaymentSuccess = handler
+func NewPaymentService(repo PaymentRepository, subs PaymentSubscriptionSyncer, providers *payment.Registry) *PaymentService {
+	return &PaymentService{payments: repo, subscriptions: subs, providers: providers}
 }
 
-func NewPaymentService(payments PaymentRepository, subscriptions SubscriptionCreator, cryptoClient CryptoClient) *PaymentService {
-	return &PaymentService{payments: payments, subscriptions: subscriptions, crypto: cryptoClient, now: time.Now}
+// The transaction winner sends one receipt. Its returned function may refresh
+// that same message after the panel calls finish.
+func (s *PaymentService) SetPaymentSuccessHandler(f func(context.Context, model.Payment) func()) {
+	s.notify = f
 }
 
-func (s *PaymentService) CreateInvoice(ctx context.Context, userTgID int64, amount string, durationDays int) (string, error) {
-	if durationDays <= 0 {
-		return "", fmt.Errorf("create invoice: duration must be positive")
+func (s *PaymentService) Methods() []payment.Method { return s.providers.Methods() }
+
+func (s *PaymentService) RecentReference(ctx context.Context, user int64) (string, error) {
+	p, err := s.payments.RecentInvoice(ctx, user)
+	if errors.Is(err, repository.ErrNotFound) {
+		return "", nil
 	}
-	decimalAmount, err := decimal.NewFromString(amount)
-	if err != nil || !decimalAmount.IsPositive() {
-		if err != nil {
-			return "", fmt.Errorf("create invoice: parse amount: %w", err)
+	if err != nil {
+		return "", err
+	}
+	if p.UserTgID != user || s.providers.Get(p.Provider) == nil {
+		return "", nil
+	}
+	return p.ID, nil
+}
+
+func (s *PaymentService) CheckoutPlan(ctx context.Context, user int64, provider string, plan payment.Plan, returnLink func(string) string) (*model.Payment, error) {
+	adapter := s.providers.Get(provider)
+	if adapter == nil {
+		return nil, errors.New("payment method unavailable")
+	}
+	return s.CreateInvoice(ctx, user, provider, plan.Price(adapter.Method()), plan.Days, returnLink)
+}
+
+func (s *PaymentService) CreateInvoice(ctx context.Context, user int64, provider string, amount decimal.Decimal, days int, returnLink func(string) string) (*model.Payment, error) {
+	adapter := s.providers.Get(provider)
+	if adapter == nil || user <= 0 || days <= 0 || !amount.IsPositive() || !amount.Equal(amount.Round(2)) {
+		return nil, errors.New("invalid invoice request")
+	}
+	method := adapter.Method()
+	p := &model.Payment{ID: uuid.NewString(), Provider: method.ID, UserTgID: user, Amount: amount, Asset: method.Currency, DurationDays: days, Status: "active", CreatedAt: time.Now().UTC()}
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	return s.payments.Checkout(ctx, p, func() error {
+		req := payment.Request{Reference: p.ID, Amount: amount, Currency: p.Asset}
+		if method.ReturnButton && returnLink != nil {
+			req.ReturnURL = returnLink(p.ID)
 		}
-		return "", fmt.Errorf("create invoice: amount must be positive")
-	}
-	payload, err := json.Marshal(struct {
-		TgID         int64 `json:"tg_id"`
-		DurationDays int   `json:"duration_days"`
-	}{userTgID, durationDays})
-	if err != nil {
-		return "", fmt.Errorf("create invoice: marshal payload: %w", err)
-	}
-
-	invoiceID, payURL, err := s.crypto.CreateInvoiceContext(ctx, defaultPaymentAsset, amount, "VPN Subscription", string(payload))
-	if err != nil {
-		return "", fmt.Errorf("create invoice: create crypto invoice: %w", err)
-	}
-	payment := &model.Payment{ID: uuid.NewString(), Provider: "cryptobot", UserTgID: userTgID, InvoiceID: invoiceID, Amount: decimalAmount, Asset: defaultPaymentAsset, Status: "active", CreatedAt: s.now().UTC()}
-	if err := s.payments.Create(ctx, payment); err != nil {
-		return "", fmt.Errorf("create invoice: save payment: %w", err)
-	}
-	return payURL, nil
-}
-
-// WebhookData is the normalized invoice data received from Crypto Pay.
-// Its UnmarshalJSON accepts both a direct invoice object and Crypto Pay's envelope.
-type WebhookData struct {
-	InvoiceID int64  `json:"invoice_id"`
-	Status    string `json:"status"`
-	Payload   string `json:"payload"`
-}
-
-func ParseWebhookData(reader io.Reader) (WebhookData, error) {
-	var data WebhookData
-	if err := json.NewDecoder(reader).Decode(&data); err != nil {
-		return WebhookData{}, fmt.Errorf("parse webhook data: %w", err)
-	}
-	return data, nil
-}
-
-func (w *WebhookData) UnmarshalJSON(data []byte) error {
-	var direct struct {
-		InvoiceID int64  `json:"invoice_id"`
-		Status    string `json:"status"`
-		Payload   string `json:"payload"`
-	}
-	if err := json.Unmarshal(data, &direct); err == nil && direct.InvoiceID != 0 {
-		w.InvoiceID, w.Status, w.Payload = direct.InvoiceID, direct.Status, direct.Payload
+		inv, err := adapter.Create(ctx, req)
+		if err != nil {
+			return err
+		}
+		link, err := url.Parse(inv.URL)
+		if err != nil || link.Scheme != "https" || link.Hostname() == "" || link.User != nil || inv.ID == "" {
+			return errors.New("invalid provider invoice")
+		}
+		p.InvoiceID, p.PayURL, p.ExpiresAt = inv.ID, inv.URL, inv.ExpiresAt
 		return nil
+	})
+}
+
+func (s *PaymentService) TrackInvoice(ctx context.Context, p *model.Payment, id int) error {
+	return s.payments.SetInvoiceMessage(ctx, p.ID, p.UserTgID, id)
+}
+
+type PaymentResult struct {
+	Payment  *model.Payment
+	Status   model.InvoiceStatus
+	Notified bool
+}
+
+func (s *PaymentService) CheckPayment(ctx context.Context, user int64, ref string) (PaymentResult, error) {
+	p, err := s.payments.GetByID(ctx, ref)
+	if err != nil {
+		return PaymentResult{}, err
 	}
-	var envelope struct {
-		Payload struct {
-			InvoiceID int64  `json:"invoice_id"`
-			Status    string `json:"status"`
-			Payload   string `json:"payload"`
-		} `json:"payload"`
+	if p.UserTgID != user {
+		return PaymentResult{}, repository.ErrNotFound
 	}
-	if err := json.Unmarshal(data, &envelope); err != nil {
+	return s.verify(ctx, p)
+}
+
+// Called only after the provider's HTTP adapter authenticates the webhook.
+func (s *PaymentService) ProcessWebhook(ctx context.Context, provider, invoice string) error {
+	p, err := s.payments.GetByProviderInvoiceID(ctx, provider, invoice)
+	if err != nil {
 		return err
 	}
-	w.InvoiceID, w.Status, w.Payload = envelope.Payload.InvoiceID, envelope.Payload.Status, envelope.Payload.Payload
-	return nil
+	result, err := s.verify(ctx, p)
+	if err == nil && result.Status != model.Confirmed {
+		return errors.New("payment not confirmed")
+	}
+	return err
 }
 
-func (s *PaymentService) ProcessWebhook(ctx context.Context, webhookPayload WebhookData) error {
-	if webhookPayload.Status != "paid" {
-		return fmt.Errorf("process webhook: unsupported invoice status %q", webhookPayload.Status)
+func (s *PaymentService) verify(ctx context.Context, p *model.Payment) (PaymentResult, error) {
+	result := PaymentResult{Payment: p}
+	adapter := s.providers.Get(p.Provider)
+	if adapter == nil {
+		return result, errors.New("payment method unavailable")
 	}
-	confirmation, err := s.crypto.GetPaymentConfirmationContext(ctx, webhookPayload.InvoiceID)
+	c, err := adapter.Lookup(ctx, p.InvoiceID)
 	if err != nil {
-		return fmt.Errorf("process webhook: verify Crypto Pay invoice: %w", err)
+		return result, err
 	}
-	if confirmation.ProviderPaymentID != webhookPayload.InvoiceID || confirmation.Status != "paid" {
-		return fmt.Errorf("process webhook: invoice is not confirmed paid")
+	if p.UserTgID <= 0 || c == nil || c.ProviderPaymentID != p.InvoiceID || !p.Amount.IsPositive() || !c.Amount.Equal(p.Amount) || c.Asset != p.Asset {
+		return result, errors.New("provider invoice mismatch")
 	}
-	payment, err := s.payments.GetByProviderInvoiceID(ctx, "cryptobot", webhookPayload.InvoiceID)
+	days := p.DurationDays
+	if days == 0 && c.LegacyUser == p.UserTgID && c.LegacyDays > 0 {
+		days = c.LegacyDays
+	} else if days <= 0 || c.Reference != p.ID {
+		return result, errors.New("invoice reference mismatch")
+	}
+	result.Status = c.Status
+	switch c.Status {
+	case model.Awaiting:
+		return result, nil
+	case model.Expired:
+		return result, s.payments.Expire(ctx, p.ID)
+	case model.Confirmed:
+	default:
+		return result, errors.New("unknown payment state")
+	}
+	if p.Status == "paid" || p.Status == "applied" {
+		return result, nil
+	}
+	repo := s.payments
+	draft, err := s.subscriptions.PrepareSubscription(ctx, p.UserTgID, days)
 	if err != nil {
-		return fmt.Errorf("process webhook: get payment: %w", err)
+		return result, err
 	}
-	if payment.Status == "paid" {
-		return nil
-	}
-	if confirmation.Amount.Cmp(payment.Amount) != 0 || confirmation.Asset != payment.Asset {
-		return fmt.Errorf("process webhook: confirmed amount or asset does not match invoice")
-	}
-	if confirmation.Payload != webhookPayload.Payload {
-		return fmt.Errorf("process webhook: webhook payload does not match provider invoice")
+	app, won, err := repo.ApplyConfirmedPayment(ctx, p.Provider, p.InvoiceID, days, time.Now().UTC(), draft)
+	if err != nil || !won {
+		return result, err
 	}
 
-	var payload struct {
-		TgID         int64 `json:"tg_id"`
-		DurationDays int   `json:"duration_days"`
+	// A webhook disconnect after commit must not cancel delivery.
+	delivery, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
+	defer cancel()
+	var refresh func()
+	if s.notify != nil {
+		p.MessageID = app.InvoiceMessageID
+		refresh = s.notify(delivery, *p)
+		result.Notified = refresh != nil
 	}
-	if err := json.Unmarshal([]byte(webhookPayload.Payload), &payload); err != nil {
-		return fmt.Errorf("process webhook: parse invoice payload: %w", err)
+	syncErr := s.subscriptions.SyncPaymentSubscription(delivery, &app.Subscription, app.CreateClient)
+	if err := repo.MarkAccessSync(delivery, app.PaymentID, syncErr); err != nil {
+		log.Print("Unable to record subscription sync status")
 	}
-	if payload.TgID == 0 || payload.DurationDays <= 0 {
-		return fmt.Errorf("process webhook: invalid invoice payload")
+	if refresh != nil {
+		refresh()
 	}
-	if payload.TgID != payment.UserTgID {
-		return fmt.Errorf("process webhook: invoice user does not match payment")
-	}
-	if applier, ok := s.payments.(AtomicPaymentRepository); ok {
-		syncer, ok := s.subscriptions.(PaymentSubscriptionSyncer)
-		if !ok {
-			return fmt.Errorf("process webhook: subscription service does not support transactional payment application")
-		}
-		draft, err := syncer.PrepareSubscription(ctx, payload.TgID, payload.DurationDays)
-		if err != nil {
-			return fmt.Errorf("process webhook: prepare subscription: %w", err)
-		}
-		application, _, err := applier.ApplyConfirmedPayment(ctx, "cryptobot", webhookPayload.InvoiceID, payload.DurationDays, s.now().UTC(), draft)
-		if err != nil {
-			return fmt.Errorf("process webhook: apply payment: %w", err)
-		}
-		if application.SyncStatus != "synced" {
-			syncErr := syncer.SyncPaymentSubscription(ctx, &application.Subscription, application.CreateClient)
-			if err := applier.MarkAccessSync(ctx, application.PaymentID, syncErr); err != nil {
-				return fmt.Errorf("process webhook: record access sync: %w", err)
-			}
-			if syncErr != nil {
-				log.Printf("crypto webhook: payment applied but access sync pending for payment=%s: %v", application.PaymentID, syncErr)
-			}
-		}
-		if s.onPaymentSuccess != nil {
-			if err := s.onPaymentSuccess(payload.TgID); err != nil {
-				log.Printf("crypto webhook: payment success notification for user=%d: %v", payload.TgID, err)
-			}
-		}
-		return nil
-	}
-	claimed, ok, err := s.payments.ClaimProcessing(ctx, "cryptobot", webhookPayload.InvoiceID)
-	if err != nil {
-		return fmt.Errorf("process webhook: claim payment: %w", err)
-	}
-	if !ok {
-		// A concurrent delivery is either completing the same payment or it was
-		// already paid. The durable state prevents a second subscription change.
-		return nil
-	}
-	if _, err := s.subscriptions.CreateSubscription(ctx, payload.TgID, payload.DurationDays); err != nil {
-		if releaseErr := s.payments.ReleaseProcessing(ctx, claimed.ID); releaseErr != nil {
-			return fmt.Errorf("process webhook: create subscription: %w (release payment: %v)", err, releaseErr)
-		}
-		log.Printf(
-			"crypto webhook: subscription activation failed: %v",
-			err,
-		)
-		return fmt.Errorf("process webhook: create subscription: %w", err)
-	}
-	log.Printf(
-		"crypto webhook: subscription activated for user=%d",
-		payload.TgID,
-	)
-	if err := s.payments.MarkPaid(ctx, claimed.ID); err != nil {
-		return fmt.Errorf("process webhook: mark payment paid: %w", err)
-	}
-
-	if s.onPaymentSuccess != nil {
-		if err := s.onPaymentSuccess(payload.TgID); err != nil {
-			log.Printf(
-				"crypto webhook: payment success notification for user=%d: %v",
-				payload.TgID,
-				err,
-			)
-		}
-	}
-
-	return nil
+	return result, nil
+}
+func (s *PaymentService) LeaveInvoice(ctx context.Context, user int64, message int) error {
+	return s.payments.LeaveInvoice(ctx, user, message)
 }

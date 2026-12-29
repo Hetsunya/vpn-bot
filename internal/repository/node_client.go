@@ -82,7 +82,7 @@ func (r *nodeClientRepo) UpdateSync(ctx context.Context, n *model.NodeClient, sy
 		}
 		msg = syncErr.Error()
 	}
-	_, err := r.db.Exec(ctx, `UPDATE node_clients SET status=$1,sync_attempts=sync_attempts+1,last_sync_error=$2,config_uri=CASE WHEN $3='' THEN config_uri ELSE $3 END,provisioned_at=CASE WHEN $1='provisioned' THEN NOW() ELSE provisioned_at END,revoked_at=CASE WHEN $1='revoked' THEN NOW() ELSE revoked_at END,updated_at=NOW() WHERE id=$4`, status, msg, configURI, n.ID)
+	_, err := r.db.Exec(ctx, `UPDATE node_clients SET status=$1::varchar,sync_attempts=sync_attempts+1,last_sync_error=$2,config_uri=CASE WHEN $3='' THEN config_uri ELSE $3 END,provisioned_at=CASE WHEN $1='provisioned' THEN NOW() ELSE provisioned_at END,revoked_at=CASE WHEN $1='revoked' THEN NOW() ELSE revoked_at END,updated_at=NOW() WHERE id=$4`, status, msg, configURI, n.ID)
 	if err != nil {
 		return fmt.Errorf("update node client sync: %w", err)
 	}
