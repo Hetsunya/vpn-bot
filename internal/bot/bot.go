@@ -52,8 +52,9 @@ func NewBot(
 	defaultDurationDays int,
 ) (*Bot, error) {
 	pref := telebot.Settings{
-		Token:  token,
-		Poller: &telebot.LongPoller{Timeout: 10 * time.Second},
+		Token:   token,
+		OnError: func(error, telebot.Context) { log.Print("Telegram request or handler failed") },
+		Poller:  &telebot.LongPoller{Timeout: 10 * time.Second},
 	}
 
 	tb, err := telebot.NewBot(pref)

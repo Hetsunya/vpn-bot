@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"strings"
 
@@ -20,21 +21,23 @@ type WebhookServer struct {
 
 // NewWebhookServer accepts either a port ("8080") or an HTTP address (":8080").
 func NewWebhookServer(port string, payService *service.PaymentService, subscriptions ...*service.SubscriptionService) *WebhookServer {
-	if len(port) > 0 && port[0] != ':' {
+	if len(port) > 0 && !strings.Contains(port, ":") {
 		port = ":" + port
 	}
 	ws := &WebhookServer{payService: payService, addr: port}
 	if len(subscriptions) > 0 {
 		ws.subService = subscriptions[0]
 	}
-	return ws
-}
 
-func (ws *WebhookServer) Start() error {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/webhook/cryptobot", ws.handleCryptoWebhook)
 	mux.HandleFunc("/subscription/", ws.handleSubscription)
 	ws.server = &http.Server{Addr: ws.addr, Handler: mux}
+	return ws
+}
+func (ws *WebhookServer) Address() string            { return ws.addr }
+func (ws *WebhookServer) Serve(l net.Listener) error { return ws.server.Serve(l) }
+func (ws *WebhookServer) Start() error {
 	return ws.server.ListenAndServe()
 }
 
@@ -86,7 +89,7 @@ func (ws *WebhookServer) handleCryptoWebhook(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	if err := ws.payService.ProcessWebhook(r.Context(), webhookData); err != nil {
-		log.Printf("webhook: process Crypto Pay payload: %v", err)
+		log.Print("webhook: Crypto Pay processing failed")
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}

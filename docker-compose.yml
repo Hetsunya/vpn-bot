@@ -16,8 +16,18 @@ services:
 
   bot:
     build: .
-    env_file: .env
     environment:
+      BOT_TOKEN: ${BOT_TOKEN}
+      ADMIN_IDS: ${ADMIN_IDS:-}
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL}
+      CRYPTO_API_URL: ${CRYPTO_API_URL:-${CRYPTOBOT_API_URL:-}}
+      CRYPTO_API_TOKEN: ${CRYPTO_API_TOKEN:-${CRYPTOBOT_TOKEN:-}}
+      DEFAULT_SUB_PRICE: ${DEFAULT_SUB_PRICE}
+      DEFAULT_SUB_DURATION_DAYS: ${DEFAULT_SUB_DURATION_DAYS:-30}
+      DEFAULT_SUB_TRAFFIC_GB: ${DEFAULT_SUB_TRAFFIC_GB:-0}
+      DB_USER: ${DB_USER:-vpn_bot}
+      DB_NAME: ${DB_NAME:-vpn_bot}
+      DB_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD in .env}
       DB_HOST: postgres
       DB_PORT: "5432"
       DB_SSL_MODE: disable
@@ -27,7 +37,7 @@ services:
         condition: service_healthy
     ports:
       - "${WEBHOOK_PORT:-8080}:8080"
-    restart: unless-stopped
+    restart: "on-failure:3"
 
 volumes:
   postgres_data:

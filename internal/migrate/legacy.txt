@@ -1,0 +1,105 @@
+[1 9e34b118842bcd3c7bae3b8b30f325359e7395f6e7373fb97486e14e5403fd76]
+payments CREATE INDEX idx_payments_status ON payments USING btree (status)
+payments CREATE INDEX idx_payments_user_tg_id ON payments USING btree (user_tg_id)
+payments CREATE UNIQUE INDEX payments_pkey ON payments USING btree (id)
+payments FOREIGN KEY (user_tg_id) REFERENCES users(tg_id)
+payments PRIMARY KEY (id)
+payments table r rls=false
+payments.amount numeric(12,2) NOT NULL
+payments.asset character varying(50) NOT NULL
+payments.created_at timestamp without time zone DEFAULT CURRENT_TIMESTAMP
+payments.id uuid NOT NULL DEFAULT gen_random_uuid()
+payments.invoice_id bigint NOT NULL
+payments.paid_at timestamp without time zone
+payments.status character varying(50) DEFAULT 'active'::character varying
+payments.user_tg_id bigint
+servers CREATE UNIQUE INDEX servers_pkey ON servers USING btree (id)
+servers PRIMARY KEY (id)
+servers table r rls=false
+servers.api_secret character varying(255) NOT NULL
+servers.id integer NOT NULL DEFAULT nextval('servers_id_seq'::regclass)
+servers.is_active boolean DEFAULT true
+servers.name character varying(255) NOT NULL
+servers.panel_url character varying(255) NOT NULL
+subscriptions CREATE INDEX idx_subscriptions_expires_at ON subscriptions USING btree (expires_at)
+subscriptions CREATE INDEX idx_subscriptions_user_tg_id ON subscriptions USING btree (user_tg_id)
+subscriptions CREATE UNIQUE INDEX subscriptions_pkey ON subscriptions USING btree (id)
+subscriptions FOREIGN KEY (server_id) REFERENCES servers(id)
+subscriptions FOREIGN KEY (user_tg_id) REFERENCES users(tg_id)
+subscriptions PRIMARY KEY (id)
+subscriptions table r rls=false
+subscriptions.client_email character varying(255) NOT NULL
+subscriptions.expires_at timestamp without time zone NOT NULL
+subscriptions.id uuid NOT NULL DEFAULT gen_random_uuid()
+subscriptions.is_active boolean DEFAULT true
+subscriptions.server_id integer
+subscriptions.user_tg_id bigint
+subscriptions.vless_uuid uuid NOT NULL DEFAULT gen_random_uuid()
+users CREATE UNIQUE INDEX users_pkey ON users USING btree (tg_id)
+users PRIMARY KEY (tg_id)
+users table r rls=false
+users.created_at timestamp without time zone DEFAULT CURRENT_TIMESTAMP
+users.tg_id bigint NOT NULL
+users.username character varying(255)
+[2 dcfbb5c3d45e76d46e0d0988fdaa6b8fa50fb872345f1aa9a64ee8bc554d5590]
+subscriptions CREATE INDEX idx_subscriptions_user_active ON subscriptions USING btree (user_tg_id, is_active, expires_at)
+subscriptions CREATE UNIQUE INDEX idx_subscriptions_client_email ON subscriptions USING btree (client_email)
+subscriptions CREATE UNIQUE INDEX idx_subscriptions_sub_id ON subscriptions USING btree (sub_id) WHERE (sub_id IS NOT NULL)
+subscriptions.created_at timestamp without time zone NOT NULL DEFAULT CURRENT_TIMESTAMP
+subscriptions.panel_client_id uuid NOT NULL DEFAULT gen_random_uuid()
+subscriptions.sub_id character varying(255)
+subscriptions.subscription_url text
+subscriptions.updated_at timestamp without time zone NOT NULL DEFAULT CURRENT_TIMESTAMP
+[3 ade70f131863fde13952d1b54a2add1ff58cd07ebda4dffff00c7d652015db2b]
+payments CREATE INDEX idx_payments_provider_status ON payments USING btree (provider, status)
+payments CREATE UNIQUE INDEX idx_payments_provider_invoice_id ON payments USING btree (provider, invoice_id)
+payments.provider character varying(50) NOT NULL DEFAULT 'cryptobot'::character varying
+[4 bbd8636915f4d25b19dda9c84bdbcc6b45ba29633642d691797e108f0a6de4a3]
+payment_applications CREATE INDEX idx_payment_applications_pending_sync ON payment_applications USING btree (sync_status, applied_at)
+payment_applications CREATE UNIQUE INDEX payment_applications_pkey ON payment_applications USING btree (payment_id)
+payment_applications FOREIGN KEY (payment_id) REFERENCES payments(id)
+payment_applications FOREIGN KEY (subscription_id) REFERENCES subscriptions(id)
+payment_applications PRIMARY KEY (payment_id)
+payment_applications table r rls=false
+payment_applications.applied_at timestamp without time zone NOT NULL DEFAULT CURRENT_TIMESTAMP
+payment_applications.create_client boolean NOT NULL DEFAULT false
+payment_applications.last_sync_error text
+payment_applications.payment_id uuid NOT NULL
+payment_applications.subscription_id uuid NOT NULL
+payment_applications.sync_attempts integer NOT NULL DEFAULT 0
+payment_applications.sync_status character varying(32) NOT NULL DEFAULT 'pending'::character varying
+payment_applications.synced_at timestamp without time zone
+[5 43c523dcc02c845355f8ba5c54d36eeea9d2b4c18e8b4da6b3964f61bc9df7c2]
+node_clients CHECK (((status)::text = ANY ((ARRAY['pending'::character varying, 'retry'::character varying, 'provisioned'::character varying, 'revoking'::character varying, 'revoked'::character varying])::text[])))
+node_clients CREATE INDEX idx_node_clients_subscription ON node_clients USING btree (subscription_id, status)
+node_clients CREATE INDEX idx_node_clients_sync ON node_clients USING btree (status, updated_at)
+node_clients CREATE UNIQUE INDEX node_clients_pkey ON node_clients USING btree (id)
+node_clients CREATE UNIQUE INDEX node_clients_server_email ON node_clients USING btree (server_id, client_email)
+node_clients CREATE UNIQUE INDEX node_clients_subscription_server ON node_clients USING btree (subscription_id, server_id)
+node_clients FOREIGN KEY (server_id) REFERENCES servers(id)
+node_clients FOREIGN KEY (subscription_id) REFERENCES subscriptions(id) ON DELETE CASCADE
+node_clients PRIMARY KEY (id)
+node_clients UNIQUE (server_id, client_email)
+node_clients UNIQUE (subscription_id, server_id)
+node_clients table r rls=false
+node_clients.client_email character varying(255) NOT NULL
+node_clients.config_uri text
+node_clients.created_at timestamp without time zone NOT NULL DEFAULT CURRENT_TIMESTAMP
+node_clients.id uuid NOT NULL DEFAULT gen_random_uuid()
+node_clients.last_sync_error text
+node_clients.panel_client_id uuid NOT NULL
+node_clients.provisioned_at timestamp without time zone
+node_clients.revoked_at timestamp without time zone
+node_clients.server_id integer NOT NULL
+node_clients.status character varying(32) NOT NULL DEFAULT 'pending'::character varying
+node_clients.subscription_id uuid NOT NULL
+node_clients.sync_attempts integer NOT NULL DEFAULT 0
+node_clients.updated_at timestamp without time zone NOT NULL DEFAULT CURRENT_TIMESTAMP
+servers.inbound_ids jsonb NOT NULL DEFAULT '[]'::jsonb
+servers.panel_password character varying(255) NOT NULL DEFAULT ''::character varying
+servers.panel_username character varying(255) NOT NULL DEFAULT ''::character varying
+subscriptions CREATE INDEX idx_subscriptions_active ON subscriptions USING btree (status, expires_at)
+subscriptions CREATE UNIQUE INDEX idx_subscriptions_token ON subscriptions USING btree (subscription_token)
+subscriptions.status character varying(32) NOT NULL DEFAULT 'active'::character varying
+subscriptions.subscription_token uuid NOT NULL DEFAULT gen_random_uuid()
+subscriptions.tariff_days integer

@@ -14,15 +14,18 @@ go test -race ./...
 Запустите изолированную БД, затем передайте DSN только тесту:
 
 ```powershell
-docker compose -f docker-compose.test.yml up -d --wait
+docker compose -p vpn-bot-tests -f docker-compose.test.yml up -d --wait
 $env:TEST_POSTGRES_DSN = 'postgres://vpn_test:vpn_test@localhost:54329/vpn_test?sslmode=disable'
-go test -tags=integration ./internal/repository
-docker compose -f docker-compose.test.yml down -v
+go test -count=1 -tags=integration ./internal/migrate ./internal/repository
+Remove-Item Env:TEST_POSTGRES_DSN
+docker compose -p vpn-bot-tests -f docker-compose.test.yml down
 ```
 
 Тест создаёт отдельную PostgreSQL schema на каждый сценарий, применяет
 миграции, а затем удаляет schema. Он отдельно проверяет чистую БД и upgrade с
-миграций `00001`–`00002`. Без `TEST_POSTGRES_DSN` тест пропускается.
+миграций `00001`–`00002`. Пакет `internal/migrate` также проверяет повторный
+запуск, одновременные старты, контрольные суммы, откат при ошибке и принятие
+старых схем версий 1–5. Без `TEST_POSTGRES_DSN` интеграционные тесты пропускаются.
 
 Семантика состояний: `payments.status=active` означает созданный, но ещё не
 применённый invoice; `applied` означает, что право доступа уже зафиксировано

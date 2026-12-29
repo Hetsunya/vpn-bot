@@ -3,9 +3,11 @@ package main
 import (
 	"context"
 	"errors"
+	"flag"
+	"fmt"
 	"log"
+	"net"
 	"net/http"
-	"os"
 	"os/signal"
 	"syscall"
 	"time"
@@ -22,21 +24,53 @@ import (
 )
 
 func main() {
+	if err := run(); err != nil {
+		log.Fatal(err)
+	}
+}
+
+func run() error {
+	baseline := flag.Int("baseline", 0, "verify and record an existing schema version, then exit")
+	only := flag.Bool("migrate-only", false, "apply pending migrations and exit")
+	flag.Parse()
+	hasBaseline := false
+	flag.Visit(func(f *flag.Flag) {
+		if f.Name == "baseline" {
+			hasBaseline = true
+		}
+	})
+	if flag.NArg() != 0 || (hasBaseline && (*baseline <= 0 || *only)) {
+		return errors.New("expected -migrate-only or -baseline N")
+	}
+
 	cfg, err := config.Load()
 	if err != nil {
-		log.Fatal(err)
+		return err
 	}
 	appCtx, cancelApp := context.WithCancel(context.Background())
 	defer cancelApp()
-	pool, err := repository.NewPostgres(appCtx, cfg.DatabaseDSN())
+	connect, cancelConnect := context.WithTimeout(appCtx, 15*time.Second)
+	pool, err := repository.NewPostgres(connect, cfg.DatabaseDSN())
+	cancelConnect()
 	if err != nil {
-		log.Fatal(err)
+		return errors.New("PostgreSQL connection failed; check DB_HOST, DB_PORT, DB_USER, DB_PASSWORD, DB_NAME, DB_SSL_MODE and server health")
 	}
 	defer pool.Close()
+	if *baseline != 0 {
+		if err := migrate.Baseline(appCtx, pool, migrate.FindDir(), *baseline); err != nil {
+			return err
+		}
+		log.Printf("Recorded verified baseline %d", *baseline)
+		return nil
+	}
 	if err := migrate.Apply(appCtx, pool, migrate.FindDir()); err != nil {
-		log.Fatal(err)
+		return err
 	}
 
+	log.Print("PostgreSQL migrations are current")
+	if *only {
+		return nil
+	}
 	userRepo := repository.NewUserRepo(pool)
 	serverRepo := repository.NewServerRepo(pool)
 	subRepo := repository.NewSubRepo(pool)
@@ -52,24 +86,29 @@ func main() {
 	expiredWorker := worker.NewExpiredWorker(subService, time.Hour)
 	telegramBot, err := bot.NewBot(cfg.BOTtoken, subService, paymentService, userRepo, serverRepo, cfg.AdminIDs, cfg.DefaultSubPrice, cfg.DefaultSubDurationDays)
 	if err != nil {
-		log.Fatal(err)
+		return errors.New("Telegram initialization failed; check BOT_TOKEN and connectivity to Telegram")
 	}
 	paymentService.SetPaymentSuccessHandler(
 		telegramBot.SendMySubscription,
 	)
 	webhookServer := bot.NewWebhookServer(cfg.WebhookAddr, paymentService, subService)
-	go expiredWorker.Start(appCtx)
-
-	go func() {
-		if err := webhookServer.Start(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			log.Printf("webhook server: %v", err)
-		}
-	}()
+	listener, err := net.Listen("tcp", webhookServer.Address())
+	if err != nil {
+		return fmt.Errorf("listen on WEBHOOK_ADDR: %w", err)
+	}
+	quit, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	serveErr := make(chan error, 1)
 	go telegramBot.Start()
-
-	quit := make(chan os.Signal, 1)
-	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
-	<-quit
+	go func() { serveErr <- webhookServer.Serve(listener) }()
+	go expiredWorker.Start(appCtx)
+	select {
+	case <-quit.Done():
+	case err = <-serveErr:
+		if !errors.Is(err, http.ErrServerClosed) {
+			return fmt.Errorf("webhook server: %w", err)
+		}
+	}
 	log.Println("shutting down")
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -80,4 +119,5 @@ func main() {
 		log.Printf("shutdown webhook server: %v", err)
 	}
 	log.Println("shutdown complete")
+	return nil
 }

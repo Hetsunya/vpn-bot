@@ -48,11 +48,23 @@ migrations/           versioned PostgreSQL schema
 
 ## Configuration
 
-Copy `.env.example` to `.env`. Environment variables always take precedence over `.env`; startup searches the current directory and its parents for `.env`, so `go run .` from `cmd/bot` is supported.
+For a new checkout, run `Copy-Item .env.example .env` once and edit the copy. Keep an existing `.env`. Supply `BOT_TOKEN`, `DB_PASSWORD` and `CRYPTO_API_TOKEN`. Review the other values before starting.
 
-Required: `BOT_TOKEN`, `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, `DB_NAME`, `CRYPTO_API_TOKEN`, `DEFAULT_SUB_PRICE`, `DEFAULT_SUB_DURATION_DAYS`, and `PUBLIC_BASE_URL`. Startup reports missing variable names before it connects to PostgreSQL. `CRYPTOBOT_TOKEN` and `CRYPTOBOT_API_URL` remain accepted aliases.
+| Setting | Local Go | Docker Compose |
+| --- | --- | --- |
+| `DB_HOST`, `DB_PORT` | `localhost`, `5432` for PostgreSQL on this machine | Fixed at `postgres`, `5432` on the Compose network |
+| `DB_USER`, `DB_PASSWORD`, `DB_NAME` | Match an existing role and database | Shared by both containers. PostgreSQL uses them to initialize an empty volume |
+| `DB_SSL_MODE` | `disable` in the local example. `DB_SSLMODE` is an alias | Fixed at `disable` on the development network |
+| `PUBLIC_BASE_URL` | `http://localhost:8080` for tests | Use the host-facing URL including the published port |
+| HTTP listener | `WEBHOOK_ADDR=:8080` | Fixed at `:8080`, published on `WEBHOOK_PORT` (default 8080) |
 
-`PUBLIC_BASE_URL` must be the externally reachable HTTP(S) base URL. `WEBHOOK_ADDR` is the listening address. `DEFAULT_SUB_TRAFFIC_GB=0` means unlimited traffic.
+Inside the bot container, `localhost` points back to the bot. Compose sets the database address explicitly even when the local file or shell specifies localhost. PostgreSQL has no published host port in the main stack. Use a separate local PostgreSQL instance for local Go development.
+
+Go looks for `.env` beside the executable and its `migrations/` directory, falling back to the project root located from the source for `go run`. To select another local file set `BOT_ENV_FILE` to an absolute path. Process variables override file values. Compose uses shell values before the project `.env` for interpolated variables. Use the canonical keys throughout if mixing environments. After changing Compose variables run `docker compose up -d` to recreate affected containers.
+
+Startup validates the database settings, `BOT_TOKEN`, `CRYPTO_API_URL`, `CRYPTO_API_TOKEN`, `DEFAULT_SUB_PRICE`, and `PUBLIC_BASE_URL` before connecting. Crypto Pay also accepts `CRYPTOBOT_API_URL` and `CRYPTOBOT_TOKEN`. The duration defaults to 30 days and `DEFAULT_SUB_TRAFFIC_GB=0` means unlimited traffic. `ADMIN_IDS` is a comma-separated list of Telegram IDs.
+
+Use an absolute HTTP(S) base URL without credentials, query or fragment. Localhost works on the same machine only. Remote subscribers need a publicly reachable HTTPS address routed to the bot. Configure Crypto Pay to POST to `/webhook/cryptobot` on that public host. Telegram uses long polling.
 
 ### Configuring nodes
 
@@ -70,41 +82,95 @@ Inbounds: 1,2
 
 ## Docker development
 
-Docker Engine/Compose is the only database prerequisite.
+With Docker Engine, Compose and a configured `.env`, run these commands from the repository root. Telegram initialization needs a valid bot token and network connectivity. A panel is only needed for provisioning.
 
 ```powershell
-Copy-Item .env.example .env
-# edit .env: DB_PASSWORD, BOT_TOKEN, CRYPTO_API_TOKEN, PUBLIC_BASE_URL
 docker compose up --build -d
-docker compose logs -f bot
-docker compose logs -f postgres
+docker compose ps
+docker compose logs --tail 80 bot postgres
 docker compose restart bot
-docker compose down                 # preserves postgres_data
-docker compose down -v              # explicitly destroys development data
 ```
 
-Compose waits for PostgreSQL health. The bot applies each ordered `migrations/*.up.sql` file under a PostgreSQL advisory lock before starting Telegram/webhook work. To rerun the process manually: `docker compose run --rm bot`; applied versions are stored in `schema_migrations`, so it is safe to repeat. The image is multi-stage and runs as an unprivileged user. Port `WEBHOOK_PORT` (default `8080`) exposes both the Crypto Pay webhook and unified subscription endpoint.
+Compose waits for PostgreSQL health. The bot checks migrations before starting Telegram, HTTP and the worker. Look for `PostgreSQL migrations are current` followed by the worker startup message. Inspect logs if the bot exits. Compose retries failures up to three times.
 
-Docker starts the application without a real 3x-ui panel. Provisioning begins only after an active, valid server record is configured; do not point development at a production panel.
+`docker compose stop`, `docker compose restart bot`, and `docker compose down` preserve the named `postgres_data` volume. Use `docker compose down` then `docker compose up --build -d` to rebuild using that data. Keep the same Compose project name. Changing project names selects a different volume. **Destructive commands** such as `docker compose down -v` or `docker volume rm` can permanently remove database data. Never use them for migration recovery. Changing the password in the file alone cannot change an existing PostgreSQL role.
 
 ## Local development
 
-Install Go 1.23 and PostgreSQL, create the database named by `.env`, then run:
+Install Go 1.23.4 or newer and PostgreSQL (tested on 16). Create the database and role matching `.env` and grant permission to create and alter application objects. The normal startup command applies pending migrations automatically.
 
 ```powershell
-go run .\cmd\bot
+go run ./cmd/bot -migrate-only
+go run ./cmd/bot
+```
+
+From `cmd/bot`, `go run .` uses the same root configuration and SQL files. For a standalone build, deploy the executable alongside `migrations/`.
+
+## Migrations and recovery
+
+The runner locks one PostgreSQL session with advisory key `918273645` before initializing `schema_migrations`. It reads only `N_description.up.sql` files in numeric order. Each file and its history insert commit in the same transaction. The filename is the version key. SHA-256 covers the file contents after CRLF to LF normalization. Duplicate numeric versions, gaps in recorded history, missing files and changed checksums stop startup. The lock spans all commits and is released before service initialization.
+
+For a new migration add the next higher version, for example `migrations/00006_description.up.sql`. Use transactional SQL without explicit transaction control. Leave applied files unchanged. Review data updates, test a fresh install and an upgrade, then rebuild the image. Down migrations never run automatically.
+
+### Adopt a database created before migration tracking
+
+Back up the database, stop other writers and confirm which database and schema you are using. The runner compares the six application tables with the released schemas for versions 1 through 5 in `internal/migrate/legacy.txt`. It checks types, nullability, defaults, keys, constraints and index definitions. Customizations such as extra indexes can require manual review. Existing filename-only history gains checksums after verification, preserving timestamps.
+
+With empty or missing history, startup stops and reports the matching version. Check the original deployment records and any data backfills before confirming it. A structural match alone cannot establish that historical updates ran. In particular, version 2 deactivates legacy subscriptions lacking native links and version 5 backfills node clients. Review those effects before upgrading an older database.
+
+Run **only** the command pair for your environment. The example uses version 4. Substitute the exact version reported and verified for your database.
+
+```powershell
+# Local
+go run ./cmd/bot -baseline 4
+go run ./cmd/bot -migrate-only
+```
+
+```powershell
+# Docker, using the same project and volume as the existing database
+docker compose stop bot
+docker compose up -d --wait postgres
+docker compose build bot
+docker compose run --rm bot -baseline 4
+docker compose run --rm bot -migrate-only
+docker compose up -d bot
+```
+
+The baseline command rechecks the schema under the lock, records exactly the verified prefix and exits. Empty databases use normal startup. Incomplete schemas, mismatched versions or nonempty histories cannot be manually baselined. Compare the reported differences with the released SQL and repair the mismatch using reviewed changes or a verified backup before retrying. Never insert history rows by hand.
+
+### Inspect status and recover
+
+```powershell
+docker compose exec postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
+```
+
+For local PostgreSQL use `psql -h localhost -U postgres -d vpn_bot` with the role and database from your configuration. In either session run
+
+```sql
+SELECT current_database(), current_schema(), to_regclass('schema_migrations');
+SELECT version, applied_at, checksum FROM schema_migrations ORDER BY applied_at, version;
+```
+
+If the first query returns a null relation, history is absent. Skip the second query in that case. Older tracking tables only have `version` and `applied_at` until upgraded.
+
+A failed file rolls back with its history insert. Earlier commits remain. Read the filename and SQLSTATE in the startup error. Resolve the cause (such as permissions or conflicting data), then run `-migrate-only` again. For checksum errors restore the exact original file from version control and put corrections in a new version. Rebuild the Docker image after file changes. Once migration checks pass, start the bot normally.
+
+## Tests
+
+```powershell
 go test ./...
 go test -race ./...
 go vet ./...
 ```
 
-For isolated PostgreSQL integration tests:
+Use a dedicated PostgreSQL instance for integration tests. A separate Compose project keeps the test service apart from the main stack.
 
 ```powershell
-docker compose -f docker-compose.test.yml up -d --wait
+docker compose -p vpn-bot-tests -f docker-compose.test.yml up -d --wait
 $env:TEST_POSTGRES_DSN='postgres://vpn_test:vpn_test@localhost:54329/vpn_test?sslmode=disable'
-go test -tags=integration ./internal/repository
-docker compose -f docker-compose.test.yml down -v
+go test -count=1 -tags=integration ./internal/migrate ./internal/repository
+Remove-Item Env:TEST_POSTGRES_DSN
+docker compose -p vpn-bot-tests -f docker-compose.test.yml down
 ```
 
 ## Security and operations

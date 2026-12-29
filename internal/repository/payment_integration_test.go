@@ -120,6 +120,10 @@ func TestPaymentApplicationPostgres(t *testing.T) {
 			t.Fatalf("status=%s err=%v", status, err)
 		}
 		draft := newDraft(1, base, 30)
+		draft.SubscriptionToken = uuid.NewString()
+		if err := pool.QueryRow(ctx, `INSERT INTO servers(name,panel_url,api_secret) VALUES('test','https://node','x') RETURNING id`).Scan(&draft.ServerID); err != nil {
+			t.Fatal(err)
+		}
 		app, applied, err := repo.ApplyConfirmedPayment(ctx, "cryptobot", 101, 30, base, draft)
 		if err != nil || !applied {
 			t.Fatalf("apply %v %v", err, applied)
