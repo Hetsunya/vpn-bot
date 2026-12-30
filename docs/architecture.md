@@ -88,13 +88,15 @@ After commit, checkout attempts all eligible servers. The worker starts immediat
 
 A conditional three-minute lease guards a bounded 90-second node attempt. A later payment or state change can supersede an old result. A failed HTTP call cannot roll back working nodes. Transient errors back off from one minute to an hour. Authorization or configuration errors wait six hours. Success schedules a refresh in an hour. The worker recomputes application sync summaries for active subscriptions. Client rows are the source for user-visible access.
 
+On [3x-ui 3.13.5](frankfurt-staging.md), the login form token only authorizes login. The adapter keeps the rotated cookie and fetches the authenticated token at `/csrf-token` before using the panel API. It maps the lookup response's `client.uuid` to the VLESS `id` used for identity checks and updates. The numeric row ID is separate.
+
 The adapter looks up the deterministic email before mutation. Only a successful HTTP response containing `success:false`, explicit `obj:null` and the error suffix ` (record not found)` on client lookup is classified as absence. This narrow assumption follows the upstream [controller](https://github.com/MHSanaei/3x-ui/blob/0b27dd4fab29bb309f10b69ef2b129a43e983048/internal/web/controller/client.go) and [error formatting](https://github.com/MHSanaei/3x-ui/blob/0b27dd4fab29bb309f10b69ef2b129a43e983048/internal/web/controller/util.go). Verify the target panel version before rollout. Generic 404s, login errors and malformed replies cannot authorize creation. An already missing client satisfies revocation.
 
 ## Unified subscription endpoint
 
 `GET /subscription/<canonical UUID>` requires an active unexpired entitlement. The service filters disabled nodes, non-provisioned clients and malformed entries, deduplicates and returns newline-separated VLESS links with `Cache-Control: no-store`. Invalid or unavailable subscriptions receive 404. An active subscription without configurations has no usable links. The bot only displays a URL after at least one node is usable.
 
-The first selected inbound supplies the TCP/REALITY port, public key, SNI and short ID. The panel hostname must also resolve as the public VPN host. No administration path, username or password belongs in the feed. A disabled node disappears from the feed, but disabling it alone does not revoke already imported credentials. Revoke them on the panel when retiring a node.
+The first selected inbound supplies the TCP/REALITY port, public key, SNI and short ID. The adapter accepts object or JSON-string stream settings and reads the key from `realitySettings.settings.publicKey` or the legacy `realitySettings.publicKey`. The panel hostname must also resolve as the public VPN host. No administration path, username or password belongs in the feed. A disabled node disappears from the feed, but disabling it alone does not revoke already imported credentials. Revoke them on the panel when retiring a node.
 
 ## Layout
 

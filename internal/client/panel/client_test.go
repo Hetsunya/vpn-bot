@@ -30,6 +30,12 @@ func TestAddClientAuthenticatesSendsCookieAndRequest(t *testing.T) {
 				t.Errorf("root method=%s", r.Method)
 			}
 			w.Write([]byte(`<meta name="csrf-token" content="csrf">`))
+		case "/csrf-token":
+			if cookie, err := r.Cookie("session"); err != nil || cookie.Value != "ok" || r.Method != http.MethodGet {
+				t.Error("session token requested without authenticated session")
+			}
+			io.WriteString(w, `{"success":true,"obj":"session-csrf"}`)
+			return
 		case "/login":
 			if r.Method != http.MethodPost || r.Header.Get("X-CSRF-Token") != "csrf" {
 				t.Error("bad login")
@@ -41,7 +47,7 @@ func TestAddClientAuthenticatesSendsCookieAndRequest(t *testing.T) {
 			w.Write([]byte(`{"success":true}`))
 		case "/panel/api/clients/add":
 			addCalls++
-			if r.Method != http.MethodPost || r.Header.Get("X-CSRF-Token") != "csrf" {
+			if r.Method != http.MethodPost || r.Header.Get("X-CSRF-Token") != "session-csrf" {
 				t.Error("missing authenticated request data")
 			}
 			if _, err := r.Cookie("session"); err != nil {
@@ -79,6 +85,9 @@ func TestGetClientReauthenticatesAndRejectsMalformedJSON(t *testing.T) {
 		switch r.URL.Path {
 		case "/":
 			w.Write([]byte(`<meta name="csrf-token" content="csrf">`))
+		case "/csrf-token":
+			io.WriteString(w, `{"success":true,"obj":"session-csrf"}`)
+			return
 		case "/login":
 			logins++
 			http.SetCookie(w, &http.Cookie{Name: "session", Value: "ok"})
@@ -110,6 +119,9 @@ func TestGetAllInboundsReportsHTTPFailure(t *testing.T) {
 		switch r.URL.Path {
 		case "/":
 			w.Write([]byte(`<meta name="csrf-token" content="csrf">`))
+		case "/csrf-token":
+			io.WriteString(w, `{"success":true,"obj":"session-csrf"}`)
+			return
 		case "/login":
 			w.Write([]byte(`{"success":true}`))
 		case "/panel/api/inbounds/list":
@@ -130,12 +142,13 @@ func TestPanelLookupClassifiesOnlyExplicitMiss(t *testing.T) {
 		body               string
 		missing, permanent bool
 	}{
-		{"miss", 200, `{"success":false,"msg":"lookup (record not found)","obj":null}`, true, false},
+		{"miss", 200, `{"success":false,"msg":"Obtain (record not found)","obj":null}`, true, false},
 		{"auth", 403, "private", false, true},
 		{"route", 404, "private", false, true},
 		{"overloaded", 503, "private", false, false},
 		{"invalid", 200, `{"success":false,"msg":"private","obj":null}`, false, false},
 		{"null", 200, `{"success":true,"obj":null}`, false, false},
+		{"empty UUID", 200, `{"success":true,"obj":{"client":{"email":"test","id":1,"uuid":""}}}`, false, true},
 		{"other user", 200, `{"success":true,"obj":{"client":{"email":"wrong"}}}`, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -143,6 +156,9 @@ func TestPanelLookupClassifiesOnlyExplicitMiss(t *testing.T) {
 				switch r.URL.Path {
 				case "/":
 					io.WriteString(w, `<meta name="csrf-token" content="csrf">`)
+				case "/csrf-token":
+					io.WriteString(w, `{"success":true,"obj":"session-csrf"}`)
+					return
 				case "/login":
 					if r.FormValue("password") != "a+b&c=d" {
 						t.Error("form corrupted")
@@ -183,6 +199,9 @@ func TestUpdateAndInboundContract(t *testing.T) {
 		case "/panel/api/inbounds/get/3":
 			io.WriteString(w, `{"success":true,"obj":{"port":443,"streamSettings":{"realitySettings":{"publicKey":"pk","serverNames":["sni"],"shortIds":["sid"]}}}}`)
 			return
+		case "/csrf-token":
+			io.WriteString(w, `{"success":true,"obj":"session-csrf"}`)
+			return
 		case "/login":
 		default:
 			paths = append(paths, r.URL.Path)
@@ -207,5 +226,100 @@ func TestUpdateAndInboundContract(t *testing.T) {
 	settings, err := p.GetInboundSettingsContext(t.Context(), 3)
 	if err != nil || settings.PublicKey != "pk" || settings.ServerIP != "127.0.0.1" || settings.ServerPort != 443 {
 		t.Fatal("invalid inbound", err)
+	}
+}
+
+// Reduced 3x-ui 3.13.5 response. The key, SNI and short ID are placeholders.
+const realityInbound = `{"success":true,"obj":{
+	"id":1,"enable":true,"port":443,"protocol":"vless",
+	"streamSettings":{"network":"tcp","security":"reality","realitySettings":{
+		"serverNames":["vpn.example"],"shortIds":["abcd"],"settings":{"publicKey":"public"}
+	}}
+}}`
+
+func TestAuthenticatedPanelSessionAndReality(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/management/":
+			http.SetCookie(w, &http.Cookie{Name: "3x-ui", Value: "guest", Secure: true})
+			io.WriteString(w, `<meta name="csrf-token" content="login">`)
+			return
+		case "/management/login":
+			http.SetCookie(w, &http.Cookie{Name: "3x-ui", Value: "signed-in", Secure: true})
+			io.WriteString(w, `{"success":true}`)
+			return
+		}
+		cookie, err := r.Cookie("3x-ui")
+		if err != nil || cookie.Value != "signed-in" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		switch r.URL.Path {
+		case "/management/csrf-token":
+			io.WriteString(w, `{"success":true,"obj":"rotated"}`)
+		case "/management/panel/api/clients/get/test":
+			io.WriteString(w, `{"success":false,"msg":"Obtain (record not found)","obj":null}`)
+		case "/management/panel/api/clients/add":
+			if r.Header.Get("X-CSRF-Token") != "rotated" {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			io.WriteString(w, `{"success":true}`)
+		case "/management/panel/api/clients/get/existing":
+			io.WriteString(w, `{"success":true,"obj":{"client":{"email":"existing","id":1,"uuid":"stable","allowedIPs":""},"inboundIds":[1]}}`)
+		case "/management/panel/api/clients/update/existing":
+			var fields map[string]any
+			if json.NewDecoder(r.Body).Decode(&fields) != nil || fields["id"] != "stable" {
+				t.Error("numeric row id must not replace the VLESS UUID")
+			}
+			io.WriteString(w, `{"success":true}`)
+		case "/management/panel/api/inbounds/get/1":
+			io.WriteString(w, realityInbound)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	h := server.Client()
+	h.Jar = testHTTPClient(t).Jar
+	c := NewClientWithHTTPClient(server.URL+"/management/", "u", "p", h)
+	if _, err := c.GetClientContext(t.Context(), "test"); !errors.Is(err, ErrClientNotFound) {
+		t.Fatalf("lookup: %v", err)
+	}
+	if err := c.AddClientContext(t.Context(), []int{1}, "test", "uuid", "", 123, 0); err != nil {
+		t.Fatal(err)
+	}
+	info, err := c.GetClientContext(t.Context(), "existing")
+	if err != nil || info.Client["id"] != "stable" {
+		t.Fatalf("identity: %v", err)
+	}
+	if err := c.UpdateClientContext(t.Context(), "existing", info, 456, 0); err != nil {
+		t.Fatal(err)
+	}
+	got, err := c.GetInboundSettingsContext(t.Context(), 1)
+	if err != nil || *got != (InboundSettings{"127.0.0.1", 443, "public", "vpn.example", "abcd"}) {
+		t.Fatalf("settings=%v err=%v", got, err)
+	}
+}
+
+func TestSessionTokenFailurePreventsMutation(t *testing.T) {
+	for _, body := range []string{`{"success":true,"obj":""}`, `{"success":false,"obj":"private"}`, `invalid`} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/":
+				io.WriteString(w, `<meta name="csrf-token" content="guest">`)
+			case "/login":
+				io.WriteString(w, `{"success":true}`)
+			case "/csrf-token":
+				io.WriteString(w, body)
+			default:
+				t.Error("attempted mutation without session token")
+			}
+		}))
+		err := NewClient(server.URL, "u", "p").DeleteClientContext(t.Context(), "test")
+		server.Close()
+		if !errors.Is(err, ErrPermanent) || strings.Contains(err.Error(), "private") {
+			t.Fatalf("unexpected error: %v", err)
+		}
 	}
 }

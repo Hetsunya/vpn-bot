@@ -1,6 +1,6 @@
 # Image delivery and future deployment
 
-No production host is configured. This is a manual runbook for a future Linux host with Docker Compose, a local HTTPS proxy and a tested backup destination. Rehearse on isolated staging infrastructure first.
+No production host is configured. This is a manual runbook for a future Linux host with Docker Compose, a local HTTPS proxy and a tested backup destination. See the [Frankfurt staging runbook](frankfurt-staging.md) for the temporary IP certificate, private panel and separate subscription port.
 
 ## GitHub setup
 
@@ -13,7 +13,7 @@ No production host is configured. This is a manual runbook for a future Linux ho
 
 [CI](../.github/workflows/ci.yml) runs for pull requests and non-release pushes. [Publishing](../.github/workflows/publish.yml) reuses the same validation for pushes to main and release tags. It grants package write access only after verification and trust checks. A pull request cannot publish.
 
-Buildx creates one Linux image with OCI source, title and revision labels and [commit-based timestamps](https://docs.docker.com/build/ci/github-actions/reproducible-builds/). The smoke test runs that image without rebuilding. CI exports its Docker archive, scans it with Trivy for fixable high and critical vulnerabilities, then uploads it for the same workflow run. The publisher verifies the archive SHA-256 against the verification job output before loading it, checks the revision label and pushes the loaded image without rebuilding. The archive hash and GHCR manifest digest serve different purposes.
+Buildx creates one Linux image with OCI source, title and revision labels and [commit-based timestamps](https://docs.docker.com/build/ci/github-actions/reproducible-builds/). The smoke test runs that image without rebuilding. CI exports its Docker archive, scans it with Trivy for fixable high and critical vulnerabilities, then uploads it for release verification or a push to `staging/*`. The staging artifact expires after one day. It grants no publication or deployment rights. The publisher verifies the archive SHA-256 against the verification job output before loading it, checks the revision label and pushes the loaded image without rebuilding. The archive hash and GHCR manifest digest serve different purposes.
 
 The package path is `ghcr.io/<lowercase-owner>/<lowercase-repository>`. The workflow refuses to replace a different image under `sha-<full-commit>` or a release tag. The `main` tag follows successful main builds. Use a recorded **registry digest** for deployment. Registry administrators can still change tags. Check the first hosted run and verify the image metadata and digest in GHCR.
 

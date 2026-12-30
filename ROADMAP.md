@@ -2,7 +2,7 @@
 
 ## Project status
 
-The MVP supports one renewable entitlement across independently managed nodes. Automated acceptance uses isolated PostgreSQL 16, local Docker and simulated external APIs. Production rollout remains blocked on live acceptance, hosted image publication and host preparation.
+The MVP supports one renewable entitlement across independently managed nodes. Automated acceptance uses isolated PostgreSQL 16, local Docker and simulated external APIs. The first [Frankfurt staging rollout](docs/frankfurt-staging.md) recovered a paid entitlement on 3x-ui 3.13.5. Production still requires independent client acceptance, backup restoration and production host preparation.
 
 `[x]` completed and verified · `[~]` partial · `[ ]` planned · `[!]` unresolved
 
@@ -19,12 +19,12 @@ The MVP supports one renewable entitlement across independently managed nodes. A
 ## In progress
 
 - [~] **High · Validate checkout and presentation on real devices.** Run the [testnet and Telegram checklist](TESTING.md#manual-acceptance) with an isolated bot, test funds and desktop and mobile clients. Compare the [phone](docs/telegram-mobile.png) and [desktop](docs/telegram-desktop.png) samples. Record versions, copy behavior, return navigation, delivery and idempotency with and without a public signed webhook.
-- [~] **High · Validate hosted CI and GHCR.** Local workflow validation and image testing cannot verify GitHub permissions or registry behavior. Configure [protected refs and package access](docs/deployment.md#github-setup), review the first authorized hosted run, verify the artifact checksum and pull by digest. Confirm release tags cannot replace an existing image.
+- [~] **High · Validate hosted CI and GHCR.** Hosted CI passed for the staging fix. Its scanned artifact was verified and loaded on Frankfurt. Keep the [protected release path](docs/deployment.md#github-setup) separate and verify release tag immutability before production.
 
 ## Next priorities
 
-1. [ ] **High · Validate 3x-ui and Xray (NODE-02).** Use two disposable nodes and a real client. Check the target lookup error envelope, inbound and UUID mapping, import, actual traffic, renewal during outages, additional nodes and revocation. Record panel versions and clean up test identities. HTTP fixtures cannot prove tunnel compatibility.
-2. [ ] **High · Rehearse staging and restore.** After a host, DNS, a verified image digest and secrets are available, follow the [deployment runbook](docs/deployment.md). Test HTTPS, request limits, log redaction, encrypted backup restoration, key recovery, rollback compatibility and alerting for old retries before enabling paid traffic.
+1. [~] **High · Validate 3x-ui and Xray (NODE-02).** Frankfurt verified the lookup envelope, single-client creation, encrypted restart, UUID-preserving update and HTTPS feed. Happ imported Frankfurt but direct browsing timed out. Isolate the external path failure before adding another node. Then test node outages, renewal and revocation using isolated grants.
+2. [~] **High · Rehearse staging and restore.** The staging proxy passed HTTPS, invalid token, rate limit and request log checks. Verify the next scheduled certificate renewal, encrypted backup restoration, key recovery, rollback compatibility and alerting for old retries before enabling paid traffic.
 
 ## Future improvements
 

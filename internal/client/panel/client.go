@@ -111,7 +111,20 @@ func (c *Client) login(ctx context.Context) error {
 	if json.Unmarshal(raw, &result) != nil || !result.Success {
 		return fmt.Errorf("%w: login rejected", ErrPermanent)
 	}
-	c.token = token
+	// 3x-ui rotates the session and invalidates the login page token on
+	// authentication. Fetch the replacement using the authenticated cookie.
+	raw, _, err = c.send(ctx, "GET", "/csrf-token", "", "", nil)
+	if err != nil {
+		return fmt.Errorf("refresh session CSRF: %w", err)
+	}
+	var session struct {
+		Success bool
+		Obj     string
+	}
+	if json.Unmarshal(raw, &session) != nil || !session.Success || strings.TrimSpace(session.Obj) == "" {
+		return fmt.Errorf("%w: session CSRF token unavailable", ErrPermanent)
+	}
+	c.token = session.Obj
 	return nil
 }
 
@@ -177,6 +190,16 @@ func (c *Client) GetClientContext(ctx context.Context, email string) (*ClientInf
 	}
 	if info.Client["email"] != email {
 		return nil, fmt.Errorf("%w: unexpected client record", ErrPermanent)
+	}
+	// 3x-ui 3.13.5 returns a numeric row id and the VLESS identity in
+	// uuid. Both the ownership check and the update API need the latter.
+	if value, present := info.Client["uuid"]; present {
+		uuid, ok := value.(string)
+		if !ok || uuid == "" {
+			return nil, fmt.Errorf("%w: missing client UUID", ErrPermanent)
+		}
+		info.Client["id"] = uuid
+		delete(info.Client, "uuid")
 	}
 	return &info, nil
 }
@@ -260,6 +283,7 @@ func (c *Client) GetInboundSettingsContext(ctx context.Context, id int) (*Inboun
 	var stream struct {
 		RealitySettings struct {
 			PublicKey             string
+			Settings              struct{ PublicKey string }
 			ServerNames, ShortIDs []string
 		}
 	}
@@ -267,6 +291,9 @@ func (c *Client) GetInboundSettingsContext(ctx context.Context, id int) (*Inboun
 		return nil, ErrPermanent
 	}
 	r := stream.RealitySettings
+	if r.Settings.PublicKey != "" {
+		r.PublicKey = r.Settings.PublicKey
+	}
 	u, err := url.Parse(c.base)
 	if err != nil || u.Hostname() == "" || data.Port <= 0 || data.Port > 65535 || r.PublicKey == "" || len(r.ServerNames) == 0 || r.ServerNames[0] == "" || len(r.ShortIDs) == 0 {
 		return nil, fmt.Errorf("%w: incomplete REALITY settings", ErrPermanent)
