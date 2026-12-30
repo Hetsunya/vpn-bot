@@ -18,6 +18,8 @@ The MVP supports one renewable entitlement across independently managed nodes. A
 
 ## In progress
 
+- [~] **High · Validate [node bootstrap and native registration](deploy/README.md).** Isolated 3x-ui 3.13.5 panels verified replay-safe registration, remote inbound adoption, synthetic client sync, two native VLESS entries and reconnect. After Frankfurt acceptance and restored host access, verify fresh VPS setup, SSH and swap after reboot, ACME issuance and renewal, firewall isolation and client traffic. Keep the bot as the sole writer for existing subscriptions.
+
 - [~] **High · Validate checkout and presentation on real devices.** Run the [testnet and Telegram checklist](TESTING.md#manual-acceptance) with an isolated bot, test funds and desktop and mobile clients. Compare the [phone](docs/telegram-mobile.png) and [desktop](docs/telegram-desktop.png) samples. Record versions, copy behavior, return navigation, delivery and idempotency with and without a public signed webhook.
 - [~] **High · Validate hosted CI and GHCR.** Hosted CI passed for the staging fix. Its scanned artifact was verified and loaded on Frankfurt. Keep the [protected release path](docs/deployment.md#github-setup) separate and verify release tag immutability before production.
 

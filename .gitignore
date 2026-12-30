@@ -51,3 +51,8 @@ vendor/
 .vscode/
 *.swp
 *.swo
+# Panel onboarding files and local Python test output
+admin.json
+node.json
+master.json
+__pycache__/
