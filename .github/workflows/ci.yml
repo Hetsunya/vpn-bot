@@ -33,6 +33,12 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
+      - name: Validate node automation without host changes
+        run: |
+          bash deploy/test.sh
+          docker run --rm --network none -v "$PWD/deploy:/src:ro" -w /src \
+            koalaman/shellcheck:v0.11.0@sha256:61862eba1fcf09a484ebcc6feea46f1782532571a34ed51fedf90dd25f925a8d \
+            bootstrap-node.sh healthcheck.sh register-node.sh renew.sh test.sh
       - name: Formatting and dependencies
         run: |
           files=$(git ls-files -z '*.go' | xargs -0 gofmt -l)
