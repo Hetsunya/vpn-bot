@@ -17,10 +17,16 @@ type subscriptions interface {
 func RunSubscriptions(ctx context.Context, s subscriptions) {
 	for ctx.Err() == nil {
 		expired, err := s.DisableExpiredSubscriptions(ctx)
+		if ctx.Err() != nil {
+			return
+		}
 		if err != nil {
 			slog.Error("expiration batch failed")
 		}
 		queued, err := s.SyncActiveSubscriptions(ctx)
+		if ctx.Err() != nil {
+			return
+		}
 		if err != nil {
 			slog.Error("could not schedule new nodes")
 		}

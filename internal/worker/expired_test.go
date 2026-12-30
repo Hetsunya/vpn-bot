@@ -40,3 +40,20 @@ func TestWorkerIsBoundedAndStops(t *testing.T) {
 		t.Fatal("worker ignored cancellation")
 	}
 }
+
+type cancelledBatch struct{ batch }
+
+func (b *cancelledBatch) DisableExpiredSubscriptions(context.Context) (int, error) {
+	b.cancel()
+	return 0, context.Canceled
+}
+
+func TestCancellationStopsBetweenPhases(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	b := &cancelledBatch{batch{cancel: cancel}}
+	RunSubscriptions(ctx, b)
+	if b.scheduled || b.limit != 0 {
+		t.Fatal("queued work during shutdown")
+	}
+}
