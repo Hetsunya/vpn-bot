@@ -172,3 +172,41 @@ func TestExpirationBatchContinuesAfterRowFailure(t *testing.T) {
 		t.Fatal("batch limit or atomicity violated")
 	}
 }
+
+func TestNodeLeaseCannotOverwriteRenewal(t *testing.T) {
+	ctx := t.Context()
+	db, cleanup := integrationPool(t, ctx, testDSN(t), 7)
+	defer cleanup()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	sub := seedSubscription(t, ctx, db, 1, now.Add(-time.Hour))
+	nodes := NewNodeClientRepo(db)
+	if _, err := nodes.Ensure(ctx, &model.NodeClient{SubscriptionID: sub.ID, ServerID: sub.ServerID, ClientEmail: sub.ClientEmail, PanelClientID: sub.PanelClientID}); err != nil {
+		t.Fatal(err)
+	}
+	if count, err := NewSubRepo(db).ExpireDue(ctx, now, 1); err != nil || count != 1 {
+		t.Fatal("expiry failed", err)
+	}
+	due, err := nodes.GetPending(ctx, 1)
+	if err != nil || len(due) != 1 {
+		t.Fatal("missing revoke job", err)
+	}
+	job := due[0]
+	if ok, err := nodes.Claim(ctx, &job.Client, job.ExpiresAt); err != nil || !ok {
+		t.Fatal("claim failed", err)
+	}
+	if ok, err := nodes.Claim(ctx, &due[0].Client, job.ExpiresAt); err != nil || ok {
+		t.Fatal("duplicate claim", err)
+	}
+	repo := NewPaymentRepo(db)
+	seedPayment(t, ctx, repo, "", 1, 101)
+	if _, won, err := repo.ApplyConfirmedPayment(ctx, "cryptobot", "101", 30, now, nil); err != nil || !won {
+		t.Fatal("renewal", err)
+	}
+	if err := nodes.UpdateSync(ctx, &job.Client, nil, ""); err == nil {
+		t.Fatal("stale revoke accepted")
+	}
+	retry, err := nodes.GetPending(ctx, 1)
+	if err != nil || len(retry) != 1 || retry[0].Client.Status != "pending" || !retry[0].ExpiresAt.Equal(now.AddDate(0, 0, 30)) {
+		t.Fatal("missing renewed job", err)
+	}
+}

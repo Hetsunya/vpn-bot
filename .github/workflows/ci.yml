@@ -5,6 +5,10 @@ on:
     branches-ignore: [main]
     tags-ignore: ['v*']
   workflow_call:
+    outputs:
+      archive_sha256:
+        description: SHA-256 of the scanned image archive
+        value: ${{ jobs.container.outputs.archive_sha256 }}
     inputs:
       export_image:
         type: boolean
@@ -83,6 +87,8 @@ jobs:
           TEST_POSTGRES_DSN: postgres://vpn_test:vpn_test@localhost:${{ job.services.postgres.ports['5432'] }}/vpn_test?sslmode=disable
 
   container:
+    outputs:
+      archive_sha256: ${{ steps.scan.outputs.archive_sha256 }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -112,12 +118,14 @@ jobs:
       - name: Startup, migrations, restart and persistent volume
         run: bash .github/smoke.sh vpn-bot:verified
       - name: Scan the exact image to be published
+        id: scan
         run: |
           mkdir -p scan
           docker save -o scan/image.tar vpn-bot:verified
           docker run --rm -v "$PWD/scan:/scan:ro" \
             aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36 \
             image --input /scan/image.tar --no-progress --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1
+          echo "archive_sha256=$(sha256sum scan/image.tar | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: inputs.export_image
         with:

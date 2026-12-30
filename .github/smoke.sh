@@ -77,11 +77,18 @@ cat > "$dir/nginx.conf" <<'NGINX'
 events {}
 http {
   access_log off;
+  client_max_body_size 10m;
+  log_format receipt "fixture receipt";
   server {
     listen 443 ssl;
     ssl_certificate /fixture/cert.pem;
     ssl_certificate_key /fixture/key.pem;
     location = /botsmoke/getMe { return 200 '{"ok":true,"result":{"id":1,"is_bot":true,"username":"fixture_bot","first_name":"Fixture"}}'; }
+    location = /botsmoke/sendPhoto {
+      access_log /dev/stdout receipt;
+      return 200 '{"ok":true,"result":{"message_id":37}}';
+    }
+    location = /botsmoke/editMessageCaption { return 200 '{"ok":true,"result":{"message_id":37}}'; }
     location = /botsmoke/getUpdates { limit_rate 60; return 200 '{"ok":true,"result":[]}'; }
   }
 }
@@ -95,15 +102,37 @@ up
 count=$(find migrations -name '*.up.sql' | wc -l)
 [[ $(sql 'select count(*) from schema_migrations') -eq $count ]]
 sql 'insert into users(tg_id) values(42); create table snapshot as table schema_migrations'
+# Model a crash after a successful purchase, before the first send. A second
+# payment was in-flight at shutdown and must not be sent again automatically.
+"${compose[@]}" stop bot
+[[ $(docker inspect -f '{{.State.ExitCode}}' "$("${compose[@]}" ps -aq bot)") == 0 ]]
+"${compose[@]}" logs bot | grep -q 'shutdown complete'
+sql "insert into subscriptions(user_tg_id,client_email,expires_at) values(42,'fixture',now()+interval '1 day');
+insert into payments(user_tg_id,provider,invoice_id,amount,asset,status)
+select 42,'fixture',invoice,1,'USD','applied' from (values('queued'),('interrupted')) v(invoice);
+insert into payment_applications(payment_id,subscription_id)
+select p.id,s.id from payments p join subscriptions s on p.user_tg_id=s.user_tg_id;
+insert into payment_receipts(payment_id,state,updated_at)
+select id,case when invoice_id='queued' then 'pending' else 'sending' end,now()-interval '10 minutes' from payments;"
+"${compose[@]}" up -d --no-build --wait --wait-timeout 100
+for n in {1..20}; do
+  [[ $(sql "select count(*) from payment_receipts where state='sent'") == 1 ]] && break
+  sleep 1
+done
 verify() {
+  [[ $(sql "select count(*) from payment_receipts where state='sent' and attempts=1") == 1 ]]
+  [[ $(sql "select count(*) from payment_receipts where state='uncertain'") == 1 ]]
   [[ $(sql 'select count(*) from users where tg_id=42') == 1 ]]
   [[ $(sql 'select count(*) from (table snapshot except table schema_migrations) as diff') == 0 ]]
   [[ $(sql 'select count(*) from schema_migrations') -eq $count ]]
 }
+verify
 "${compose[@]}" restart bot
 "${compose[@]}" up -d --no-build --wait --wait-timeout 100
 verify
+[[ $("${compose[@]}" logs telegram | grep -c 'fixture receipt') == 1 ]]
 "${compose[@]}" down
 up
 verify
-echo 'Bot ready. Migration history and data survived restart and recreation.'
+if "${compose[@]}" logs telegram | grep -q 'fixture receipt'; then exit 1; fi
+echo 'Bot ready. Verified clean shutdown, queued and ambiguous receipts, migrations and data across restart and recreation.'

@@ -2,43 +2,37 @@
 
 ## Project status
 
-The bot sells one renewable entitlement per Telegram user. A buyer selects a plan and payment method, then uses a return link or a manual check. A signed webhook can confirm a purchase while the user is away. All three paths query the selected provider and share a PostgreSQL transaction. Crypto Pay is the only live adapter in the codebase. Automated tests also exercise independent mock methods.
-
-One URL serves VLESS/Reality configurations from active, provisioned nodes. Telegram shows the same eligibility and the saved expiry even if provisioning is delayed. Automated verification covers an isolated PostgreSQL 16 instance, simulated Telegram updates and mock provider and panel APIs. Live payment and tunnel validation remain open.
+The MVP supports one renewable entitlement across independently managed nodes. Automated acceptance uses isolated PostgreSQL 16, local Docker and simulated external APIs. Production rollout remains blocked on live acceptance, hosted image publication and host preparation.
 
 `[x]` completed and verified · `[~]` partial · `[ ]` planned · `[!]` unresolved
 
 ## Completed
 
-- [x] **Startup and storage.** Environment validation, PostgreSQL connection, ordered transactional migrations with checksums, verified legacy baselines, Compose health checks, persistent storage and shutdown wiring. See `cmd/bot`, `internal/config`, `internal/migrate` and the [operations guide](README.md#migrations-and-recovery).
-- [x] **Provider verification and selection (PAY-01, PAY-03).** `internal/payment` defines the registry, tariff pricing and provider interfaces. `internal/client/crypto` owns return-button parameters, direct invoice queries, status mapping and webhook signatures. Tests cover tampering, invalid ownership, invoice mismatches, unavailable verification, expiry and providers without return buttons.
-- [x] **Payment application (PAY-02).** Migrations 3, 4 and 6 retain provider-scoped uniqueness and record each grant once. Checkout reuses recent matching invoices. PostgreSQL tests cover upgrade of a historic invoice, concurrent checkout and verification, rollback, one receipt callback and renewal via another method with the same external ID.
-- [x] **Telegram navigation and payment UX.** Private-chat callbacks, server-side owner checks, dynamic payment method selection, manual verification, invoice and receipt updates, subscription copying, help and admin authorization are covered by handler and service tests. See `internal/bot/bot.go`, `screens.go` and `admin.go`.
-- [x] **OBHOD VPN identity and assets.** Six 1200 × 440 navy and cyan PNGs in `assets/bot` share a wordmark, typography and glass icons. Go embeds them in local and Docker binaries. The [screen gallery](docs/telegram.html) uses the Russian templates with example data.
-- [x] **Media-based rendering.** `internal/bot/render.go` handles multipart photo uploads, per-bot file ID caching, in-place media and caption edits, native keyboards and formatted text fallback. HTTP simulation tests verify cold and cached requests, stale IDs, concurrent uploads, long URLs, callback acknowledgement and receipt edits.
-- [x] **Node access (NODE-01, SUB-01, ACCESS-01).** Individual panel clients and inbound configuration, one entitlement and independently tracked node clients, active-node filtering, retry and revocation tracking. Panel HTTP tests verify request behavior. The PostgreSQL checkout test follows a grant without nodes through partial provisioning and recovery with a stable URL.
-- [x] **Test infrastructure (TEST-01).** CI runs formatting, vet, fast and race tests, plus migration, repository and service integration tests with PostgreSQL 16. See [TESTING.md](TESTING.md).
+- [x] **Storage and startup.** Configuration validation, process precedence, private Compose networking, ordered checksummed migrations, verified legacy adoption for versions 1–5, rollback and restart tests. See [operations](docs/operations.md).
+- [x] **Payment verification and grants (PAY-01–03).** The provider registry drives method selection. Crypto Pay and mock adapters exercise direct verification, ownership, price and reference checks, manual returns, signed events, duplicate and concurrent payments, and renewal across providers. The payment transaction queues one receipt per new grant.
+- [x] **Receipt recovery.** Atomic claims, bounded retries for rate limits, quarantine of ambiguous sends and recovery after process restart are covered by PostgreSQL and HTTPS fixtures. External delivery can still be lost after a crash. See [receipt semantics](docs/architecture.md#receipt-recovery).
+- [x] **Telegram presentation.** Private navigation, HTML escaping, admin authorization, media edits, caching, copy controls and fallbacks are tested. The six embedded OBHOD VPN banners and [gallery](docs/telegram.html) have synthetic data.
+- [x] **Node access (NODE-01, SUB-01, ACCESS-01).** Stable URLs, per-node identities, expiry, retry backoff, new-node scheduling and independent revocation work are covered by integration tests. Only explicit absence permits creation. Current readiness comes from node clients. Reconciliation refreshes active application summaries.
+- [x] **Panel credentials.** Migration 7 preserves old records for explicit encryption. Tests verify authenticated storage, rotation, tamper detection and the profile-based admin form. Operators still need to convert each existing database.
+- [x] **Local verification (TEST-01).** Unit, race, database and mock integration tests plus container startup, clean shutdown, restart, rebuild and persistent volume checks. See [TESTING.md](TESTING.md).
 
 ## In progress
 
-- [~] **High · Verify the visual design in Telegram Desktop and mobile clients.** Reviewed 30 rendered examples at phone and desktop message widths, including long URLs, provider names, unavailable access and partial provisioning. These are [mobile](docs/telegram-mobile.png) and [desktop](docs/telegram-desktop.png) mockups. Use the [verification checklist](README.md#checking-the-telegram-design) on actual clients with an isolated bot. Confirm image compression, theme contrast, caption spacing, keyboard widths, copying and in-place transitions. Record client versions and results before marking this complete.
-
-- [~] **High · Validate the Telegram and provider handoff.** Follow the [testnet walkthrough](README.md#local-checkout-test-without-a-public-webhook) on desktop and mobile, then replay with a public signed webhook. Check actual provider return behavior, single renewal and receipt delivery. Requires a separate test bot, testnet app, test funds and isolated database.
-- [~] **Medium · Cover operational failure paths.** Add worker tests for per-record database errors and batch limits, plus direct user and server CRUD and admin form tests. A failed expiry update currently stops that batch. Use disposable schemas and test panels to verify later records can make progress.
+- [~] **High · Validate checkout and presentation on real devices.** Run the [testnet and Telegram checklist](TESTING.md#manual-acceptance) with an isolated bot, test funds and desktop and mobile clients. Compare the [phone](docs/telegram-mobile.png) and [desktop](docs/telegram-desktop.png) samples. Record versions, copy behavior, return navigation, delivery and idempotency with and without a public signed webhook.
+- [~] **High · Validate hosted CI and GHCR.** Local workflow validation and image testing cannot verify GitHub permissions or registry behavior. Configure [protected refs and package access](docs/deployment.md#github-setup), review the first authorized hosted run, verify the artifact checksum and pull by digest. Confirm release tags cannot replace an existing image.
 
 ## Next priorities
 
-1. [ ] **High · Exercise a real 3x-ui and Xray lifecycle (NODE-02).** Use an isolated inbound, prefixed test identities and guaranteed cleanup. Verify import, connectivity, renewal, partial outage, new-node synchronization and revocation. HTTP mocks cannot establish tunnel compatibility.
-2. [ ] **High · Protect panel credentials.** Move credentials out of plaintext database fields and Telegram form history. Select a secret store or encryption key service, plan rotation and migrate existing records with a tested recovery path.
-3. [ ] **Medium · Recover interrupted delivery.** Define a durable receipt queue with delivery state and a policy for ambiguous Telegram timeouts. A crash after payment commit can currently lose a notification. Keep subscription application independent from message retries.
+1. [ ] **High · Validate 3x-ui and Xray (NODE-02).** Use two disposable nodes and a real client. Check the target lookup error envelope, inbound and UUID mapping, import, actual traffic, renewal during outages, additional nodes and revocation. Record panel versions and clean up test identities. HTTP fixtures cannot prove tunnel compatibility.
+2. [ ] **High · Rehearse staging and restore.** After a host, DNS, a verified image digest and secrets are available, follow the [deployment runbook](docs/deployment.md). Test HTTPS, request limits, log redaction, encrypted backup restoration, key recovery, rollback compatibility and alerting for old retries before enabling paid traffic.
 
 ## Future improvements
 
-- [ ] **Low · Location profiles (AUTO-01).** Evaluate automatic selection alongside the existing all-node subscription only after client-format, import and real-node measurements establish compatibility. The current server list makes no latency or load claims.
-- [ ] **Low · Additional payment methods.** When a provider is selected, implement an adapter, configure the currency and price, register it and add contract tests. Confirm that its invoice reference, precision and verification API meet the shared contract.
+- [ ] **Low · Location profiles (AUTO-01).** Evaluate automatic selection once import compatibility and real measurements justify it. Current screens show saved access without latency or load estimates.
+- [ ] **Low · Additional payment methods.** Add only after choosing a provider with suitable verification, reference and currency precision guarantees. Follow the [adapter contract](docs/architecture.md#adding-a-payment-method).
 
 ## Technical debt
 
-- [!] **High · Distinguish missing panel clients from failed lookups.** `syncNode` can attempt creation after any lookup error. Define verified panel error semantics before changing retry behavior to avoid unnecessary creation requests during outages.
-- [!] **Medium · Reconcile remote invoice creation failures.** Checkout holds a per-user database lock during a bounded provider call. If the remote call succeeds and local persistence fails, a remote invoice may remain untracked. Investigate provider lookup by merchant reference or idempotent creation before automating recovery.
-- [~] **Medium · Align sync reporting.** `payment_applications.sync_status` records the initial attempt. Later worker retries update `node_clients`. Use the latter for current readiness and define when to close historical retry records so operators can distinguish recovered incidents.
+- [!] **Medium · Remote invoice creation can outlive a failed local save.** The checkout lock prevents duplicate taps but cannot roll back a remote call. Establish the provider's idempotent creation or lookup-by-reference capabilities before automating recovery.
+- [!] **Medium · Measure reconciliation under load.** Batch sizes limit work per pass, but slow sequential panel operations and full active-subscription summary queries may delay revocation. Measure queue ages and query plans on staging before changing concurrency or indexes. Check reactivation during an in-flight remote deletion.
+- [~] **Medium · Validate panel-version differences.** Unrecognized lookup failures conservatively block creation. Capture sanitized fixtures from the supported release before broadening error handling. Credential rotation in PostgreSQL does not change panel account passwords or erase old chat history.

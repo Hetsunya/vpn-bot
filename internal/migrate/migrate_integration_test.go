@@ -198,3 +198,39 @@ func TestConcurrentAndPending(t *testing.T) {
 	requireError(t, Apply(ctx, p, dir), "checksum mismatch for 10_next.up.sql")
 	check(t, ctx, p, "SELECT count(*)=3 AND sum(n)=7 FROM events")
 }
+
+func TestTrackedUpgradeToOperations(t *testing.T) {
+	ctx, db := isolated(t)
+	dir := FindDir()
+	files, err := discover(dir)
+	if err != nil || len(files) < 7 {
+		t.Fatal("missing released history", err)
+	}
+	previous := t.TempDir()
+	for _, m := range files[:6] {
+		if err := os.WriteFile(filepath.Join(previous, m.name), []byte(m.sql), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := Apply(ctx, db, previous); err != nil {
+		t.Fatal(err)
+	}
+	exec(t, ctx, db, `CREATE TABLE snapshot AS TABLE schema_migrations;
+ INSERT INTO users(tg_id) VALUES(42);
+ INSERT INTO servers(name,panel_url,api_secret) VALUES('fixture','https://node.invalid','fixture');
+ INSERT INTO subscriptions(user_tg_id,client_email,expires_at) VALUES(42,'fixture',now()+interval '1 day');
+ INSERT INTO node_clients(subscription_id,server_id,client_email,panel_client_id,status)
+ SELECT s.id,v.id,s.client_email,s.panel_client_id,'retry' FROM subscriptions s CROSS JOIN servers v;
+ INSERT INTO payments(user_tg_id,provider,invoice_id,amount,asset,status) VALUES(42,'fixture','paid',1,'USD','applied');
+ INSERT INTO payment_applications(payment_id,subscription_id) SELECT p.id,s.id FROM payments p CROSS JOIN subscriptions s`)
+	for range 2 {
+		if err := Apply(ctx, db, dir); err != nil {
+			t.Fatal(err)
+		}
+		check(t, ctx, db, `SELECT (SELECT count(*) FROM snapshot)=6 AND NOT EXISTS(TABLE snapshot EXCEPT TABLE schema_migrations)
+ AND EXISTS(SELECT FROM schema_migrations WHERE version='00007_operations.up.sql' AND length(checksum)=64)
+ AND EXISTS(SELECT FROM servers WHERE panel_credentials IS NULL AND api_secret='fixture')
+ AND EXISTS(SELECT FROM node_clients WHERE status='retry' AND consecutive_failures=0 AND next_sync_at<=now())
+ AND EXISTS(SELECT FROM payment_applications) AND NOT EXISTS(SELECT FROM payment_receipts)`)
+	}
+}
