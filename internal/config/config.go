@@ -31,6 +31,7 @@ type Config struct {
 	DefaultSubTrafficGB    int64
 	WebhookAddr            string
 	PublicBaseURL          string
+	MasterSubURL           string
 
 	DBHost     string
 	DBPort     string
@@ -153,6 +154,7 @@ func parse(values map[string]string, lookup func(string) (string, bool)) (*Confi
 		DefaultSubDurationDays: days,
 		DefaultSubTrafficGB:    traffic,
 		WebhookAddr:            defaulted("WEBHOOK_ADDR", ":8080"),
+		MasterSubURL:           get("MASTER_SUB_URL"),
 		PublicBaseURL:          strings.TrimRight(get("PUBLIC_BASE_URL"), "/"),
 
 		DBHost:     get("DB_HOST"),
@@ -195,6 +197,9 @@ func (c Config) Validate() error {
 	}
 	if !httpURL(c.PublicBaseURL) {
 		return fmt.Errorf("invalid PUBLIC_BASE_URL")
+	}
+	if c.MasterSubURL != "" && (!httpURL(c.MasterSubURL) || !strings.HasPrefix(c.MasterSubURL, "https://") || len(c.PanelKey) == 0) {
+		return errors.New("MASTER_SUB_URL requires HTTPS and PANEL_KEY")
 	}
 	if c.SupportURL != "" && (!httpURL(c.SupportURL) || !strings.HasPrefix(c.SupportURL, "https://")) {
 		return errors.New("invalid SUPPORT_URL")

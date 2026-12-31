@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck source-path=SCRIPTDIR
 # Safe for CI and developer machines. Never enter a live host setup path.
 set -euo pipefail
 cd -- "$(dirname -- "$0")"
@@ -28,3 +29,27 @@ bash healthcheck.sh --dry-run
 reject bash healthcheck.sh --invalid
 reject bash register-node.sh --dry-run
 python3 -B -m unittest -v test_panel
+# Provider images may mask the boot unit even when ufw status says active.
+(
+    # shellcheck source=firewall.sh
+    source ./firewall.sh
+    mock_mode=masked
+    active=no
+    systemctl() {
+        case "$*" in
+            'is-enabled ufw.service') echo "$mock_mode"; [[ $mock_mode == enabled ]] ;;
+            'unmask ufw.service') mock_mode=disabled ;;
+            'enable --now ufw.service') [[ $mock_mode == disabled || $mock_mode == enabled ]] || return 1; mock_mode=enabled; active=yes ;;
+            'is-active --quiet ufw.service') [[ $active == yes ]] ;;
+            *) return 1 ;;
+        esac
+    }
+    reject check_firewall_boot
+    enable_firewall_boot
+    enable_firewall_boot
+    check_firewall_boot
+    active=no
+    reject check_firewall_boot
+    mock_mode=not-found
+    reject enable_firewall_boot
+)

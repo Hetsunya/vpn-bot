@@ -1,6 +1,6 @@
 # Frankfurt staging
 
-One temporary host runs the bot, PostgreSQL, nginx and 3x-ui. This is a manual staging rollout. Do not send live payments or add another node until an independent device has passed the acceptance checks below. Keep the host address, management path, passwords, customer identifiers, keys and private links out of Git and incident logs.
+One temporary host runs the bot, PostgreSQL, nginx and 3x-ui. This is a manual staging rollout. Stage 2 was conditionally accepted for [multi-node staging](amsterdam-staging.md). Keep payments on testnet. Keep the host address, management path, passwords, customer identifiers, keys and private links out of Git and incident logs.
 
 ## Deployed build
 
@@ -87,10 +87,10 @@ On 30 December 2026 the staging database had seven migrations, one active subscr
 
 **Direct browsing is unresolved.** Happ imported Frankfurt but browsing timed out. A Windows Xray 26.12.22 client also timed out on a direct connection. On the observed path TCP established and only one 1,440-byte data segment reached the host. A temporary MSS test reduced that to 1,188 bytes and stalled again. A temporary high-port forward to the same inbound also stalled. Both test rules were removed. The observations do not establish which network component caused the interruption.
 
-An isolated Xray 26.12.22 client on the VPS bridge successfully used the same public IP, port and VLESS settings for HTTPS with verified Frankfurt IPv4 and IPv6 egress. The Windows client also completed HTTPS over a temporary SSH forward. Neither test establishes direct Internet reachability for a subscriber. Preserve the normal client settings while comparing a different external network against the same feed. No additional VPN node has been deployed.
+An isolated Xray 26.12.22 client on the VPS bridge successfully used the same public IP, port and VLESS settings for HTTPS with verified Frankfurt IPv4 and IPv6 egress. The Windows client also completed HTTPS over a temporary SSH forward. Neither test establishes direct Internet reachability for a subscriber. Preserve the normal client settings while comparing a different external network against the same feed. The later Amsterdam rollout is recorded separately.
 
 ## Client acceptance
 
 1. Reopen **Моя подписка**. Confirm **1 из 1** and copy the refreshed private link. Never paste the link in a ticket or command line. The feed should return HTTP 200 with `Cache-Control: no-store` and one plain-text VLESS URI. A random UUID should return 404.
 2. On an independent network with no competing VPN, import the link. Verify TCP 443, REALITY, SNI, short ID, public key and client UUID against the panel privately. Open an HTTPS site, compare the exit address to the host's IPv4 or IPv6 and check the client's traffic counters.
-3. If HTTPS on 8443 works but traffic fails, check whether the direct TCP handshake and data reach port 443. Check for another active tunnel, local DNS or routing interference, the certificate chain and the REALITY target. Keep TLS verification enabled. A successful test through a management forward only confirms the client and server configuration. Require a direct external test before onboarding a second node.
+3. If HTTPS on 8443 works but traffic fails, check whether the direct TCP handshake and data reach port 443. Check for another active tunnel, local DNS or routing interference, the certificate chain and the REALITY target. Keep TLS verification enabled. A successful test through a management forward only confirms the client and server configuration. Direct mobile browsing remains a separate infrastructure limitation.

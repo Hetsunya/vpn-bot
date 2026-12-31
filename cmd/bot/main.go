@@ -95,7 +95,8 @@ func run() error {
 	}
 	userRepo := repository.NewUserRepo(pool)
 	serverRepo := repository.NewServerRepo(pool, cfg.PanelKey)
-	if _, err := serverRepo.GetAll(appCtx); err != nil {
+	servers, err := serverRepo.GetAll(appCtx)
+	if err != nil {
 		return fmt.Errorf("check panel credentials: %w", err)
 	}
 	subRepo := repository.NewSubRepo(pool)
@@ -114,6 +115,11 @@ func run() error {
 	subService.SetPanelFactory(func(server model.Server) service.PanelClient {
 		return panel.NewClient(server.PanelURL, server.PanelUsername, server.PanelPassword)
 	})
+	if cfg.MasterSubURL != "" {
+		if err := subService.EnableMaster(servers, cfg.MasterSubURL); err != nil {
+			return err
+		}
+	}
 	paymentService := service.NewPaymentService(paymentRepo, subService, providers)
 
 	telegramBot, err := bot.NewBot(cfg, subService, paymentService, userRepo, serverRepo)

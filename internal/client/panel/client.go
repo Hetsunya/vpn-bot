@@ -155,6 +155,9 @@ func (c *Client) request(ctx context.Context, op, path string, payload, out any)
 			continue
 		}
 		if err != nil {
+			if code >= 300 && code < 400 {
+				c.token = ""
+			}
 			return fmt.Errorf("%s: %w", op, err)
 		}
 		var e struct {
@@ -163,6 +166,7 @@ func (c *Client) request(ctx context.Context, op, path string, payload, out any)
 			Obj     json.RawMessage
 		}
 		if json.Unmarshal(raw, &e) != nil || e.Success == nil {
+			c.token = "" // A timed-out session can return the login page with HTTP 200.
 			return fmt.Errorf("decode %s response", op)
 		}
 		if !*e.Success {

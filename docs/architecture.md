@@ -10,13 +10,15 @@ flowchart LR
   WH --> Checkout
   Checkout --> DB[(PostgreSQL)]
   Checkout --> Provision[Subscription service]
-  Provision --> N1
-  Provision --> N2
+  Provision --> Master[3x-ui master]
+  Master --> Local[Local inbound]
+  Master --> Remote[Adopted inbounds]
   DB --> Receipts[Receipt recovery]
   Receipts --> Bot
   DB --> Worker[Node reconciliation]
-  Worker --> N1[3x-ui node A]
-  Worker --> N2[3x-ui node B]
+  Worker --> Provision
+  Master -->|private HTTPS feed| Provision
+  Provision -->|validated snapshot| DB
   Client -->|GET /subscription/token| Endpoint
   Endpoint --> DB
 ```
@@ -82,6 +84,17 @@ The worker checks up to 25 pending records at startup and every 30 seconds. The 
 
 A lost response, malformed acknowledgement or send abandoned for five minutes becomes `uncertain`. No second message is sent automatically in those cases. A crash between claim and send may therefore lose a receipt. A failure to edit a sent receipt also does not repeat the original send. Receipt state never changes the entitlement. See [operator checks](operations.md#worker-diagnostics).
 
+## Native master delivery
+
+Staging uses [one controller](operations.md#native-controller). Go owns checkout, grants, expiry, stable tokens and delivery retries. A single encrypted `servers` row identifies the master. The existing `node_clients` row carries the UUID, email, lease, delivery result and last validated feed in its text `config_uri` column. A remote location has no bot database row. Only the master holds its enrollment token, handles replication, tracks outages and retries pending remote deletion.
+
+1. The worker refreshes the master catalog once per pass with a one-minute cache. It selects explicitly allowed local IDs and automatically includes adopted remote inbounds. Eligible entries are enabled, unexpired, subscription-visible VLESS TCP REALITY inbounds. A configured local list prevents accidental inclusion of unrelated local services. Use a dedicated master and one unique key per location.
+2. After a grant, lookup verifies ownership by UUID. A new client receives all selected inbound IDs in one operation. Existing clients retain their native subId and UUID. The service reconciles changed expiry, quota and membership and checks the master's readback. Expiration queues deletion on the master even when the catalog is unavailable.
+3. A separate cookie-free, redirect-disabled TLS request reads the master's feed using its private subId. The adapter accepts plain text or standard Base64, limits the body to 1 MiB and checks UUID, transport, port, key, SNI and short ID. It requires one entry per target and replaces native fragments containing internal emails with public inbound remarks. The master supplies advertised addresses. Verify them during enrollment.
+4. Both the bot and public endpoint read persisted results. A transient delivery failure retains a previously provisioned snapshot for a still-active grant. A configuration failure, revocation or expiration blocks it. Telegram readiness counts delivered configurations, not instant network reachability. A node may be offline while a configuration remains valid. The master can acknowledge writes before remote convergence.
+
+With `MASTER_SUB_URL` unset, independent-panel installations continue to use one job per server and generate one link per job. Never run both writers for one client.
+
 ## Provisioning and revocation
 
 After commit, checkout attempts all eligible servers. The worker starts immediately and waits a minute after each batch. It checks up to 500 expirations, schedules up to 500 missing pairs with one insert/select, and reconciles up to 100 due records. Expiration rechecks each deadline and marks the entitlement and its clients for revocation in one statement. An individual failure leaves other records eligible. Renewal requeues work, including previously revoked clients.
@@ -94,9 +107,9 @@ The adapter looks up the deterministic email before mutation. Only a successful 
 
 ## Unified subscription endpoint
 
-`GET /subscription/<canonical UUID>` requires an active unexpired entitlement. The service filters disabled nodes, non-provisioned clients and malformed entries, deduplicates and returns newline-separated VLESS links with `Cache-Control: no-store`. Invalid or unavailable subscriptions receive 404. An active subscription without configurations has no usable links. The bot only displays a URL after at least one node is usable.
+`GET /subscription/<canonical UUID>` requires an active unexpired entitlement. The service checks server state and the delivery rules above, filters malformed entries, deduplicates and returns newline-separated VLESS links with `Cache-Control: no-store`. Invalid or unavailable subscriptions receive 404. An active subscription without configurations has no usable links. The bot only displays a URL after at least one node is usable.
 
-The first selected inbound supplies the TCP/REALITY port, public key, SNI and short ID. The adapter accepts object or JSON-string stream settings and reads the key from `realitySettings.settings.publicKey` or the legacy `realitySettings.publicKey`. The panel hostname must also resolve as the public VPN host. No administration path, username or password belongs in the feed. A disabled node disappears from the feed, but disabling it alone does not revoke already imported credentials. Revoke them on the panel when retiring a node.
+In independent-panel mode the first selected inbound supplies the TCP/REALITY port, public key, SNI and short ID. The adapter accepts object or JSON-string stream settings and reads the key from `realitySettings.settings.publicKey` or the legacy `realitySettings.publicKey`. The panel hostname must also resolve as the public VPN host. No administration path, username or password belongs in the feed. A disabled node disappears from the feed, but disabling it alone does not revoke already imported credentials. Revoke them on the panel when retiring a node.
 
 ## Layout
 

@@ -78,6 +78,11 @@ func TestTelegramPaymentRouting(t *testing.T) {
 					want = "Счёт не найден"
 				case 3:
 					want = "Доступ запрещён"
+				case 4:
+					want = "Локации управляются через панель"
+					if strings.Contains(body.Text, "Добавить сервер") {
+						t.Error("infrastructure form exposed")
+					}
 				}
 			}
 			if !strings.Contains(body.Text, want) {
@@ -105,10 +110,13 @@ func TestTelegramPaymentRouting(t *testing.T) {
 	command(42, "/start pay_"+ref)
 	command(43, "/start pay_"+ref)
 	command(43, "/admin")
+	b.nativeMaster = true
+	b.adminIDs = []int64{42}
+	command(42, "/admin")
 	for range 2 {
 		tb.ProcessUpdate(telebot.Update{Callback: &telebot.Callback{ID: "test", Sender: &telebot.User{ID: 42}, Message: &telebot.Message{ID: 77, Chat: &telebot.Chat{ID: 42}}, Data: "check:" + ref}})
 	}
-	if queries.Load() != 2 || acks.Load() != 2 || edits.Load() != 1 || sends.Load() != 3 || repo.p.MessageID != 77 {
+	if queries.Load() != 2 || acks.Load() != 2 || edits.Load() != 1 || sends.Load() != 4 || repo.p.MessageID != 77 {
 		t.Fatalf("lookups=%d acknowledgements=%d edits=%d sends=%d", queries.Load(), acks.Load(), edits.Load(), sends.Load())
 	}
 }

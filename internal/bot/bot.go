@@ -40,6 +40,7 @@ type Bot struct {
 	payService               *service.PaymentService
 	userRepo                 repository.UserRepo
 	serverRepo               repository.ServerRepo
+	nativeMaster             bool
 	adminIDs                 []int64
 	username, brand, support string
 	defaultPrice             decimal.Decimal
@@ -73,7 +74,7 @@ func NewBot(cfg *config.Config, subs subscriptionReader, pay *service.PaymentSer
 	if err != nil {
 		return nil, err
 	}
-	return &Bot{profiles: cfg.Profiles, media: newBannerStore(), refreshing: map[messageKey]bool{}, tb: tb, subService: subs, payService: pay, userRepo: users, serverRepo: servers, adminIDs: cfg.AdminIDs,
+	return &Bot{nativeMaster: cfg.MasterSubURL != "", profiles: cfg.Profiles, media: newBannerStore(), refreshing: map[messageKey]bool{}, tb: tb, subService: subs, payService: pay, userRepo: users, serverRepo: servers, adminIDs: cfg.AdminIDs,
 		username: username, brand: tb.Me.FirstName, support: cfg.SupportURL, defaultPrice: price, defaultDurationDays: cfg.DefaultSubDurationDays, traffic: cfg.DefaultSubTrafficGB, waitingForServer: map[int64]bool{}}, nil
 }
 

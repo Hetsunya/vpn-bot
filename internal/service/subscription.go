@@ -37,6 +37,7 @@ type SubscriptionService struct {
 	nodes        repository.NodeClientRepo
 	now          func() time.Time
 	trafficBytes int64
+	master       *masterPanel
 	panelFactory PanelFactory
 	publicURL    string
 }
@@ -103,7 +104,16 @@ func (s *SubscriptionService) syncNode(ctx context.Context, expiresAt time.Time,
 	}
 	attempt, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
-	uri, err := s.provision(attempt, s.panelFactory(server), server, expiresAt, n)
+	var uri string
+	if s.master != nil {
+		if server.ID != s.master.id {
+			err = panel.ErrPermanent
+		} else {
+			uri, err = s.provision(attempt, s.master.api, server, expiresAt, n)
+		}
+	} else {
+		uri, err = s.provision(attempt, s.panelFactory(server), server, expiresAt, n)
+	}
 	var category error
 	if errors.Is(err, panel.ErrPermanent) {
 		category = errors.New("configuration")
@@ -121,7 +131,8 @@ func (s *SubscriptionService) provision(ctx context.Context, p PanelClient, serv
 	}
 	if !missing {
 		// Never update or remove a different UUID under a reused email.
-		if id, ok := info.Client["id"].(string); ok && id != "" && id != n.PanelClientID {
+		id, _ := info.Client["id"].(string)
+		if (s.master != nil && id == "") || (id != "" && id != n.PanelClientID) {
 			return "", fmt.Errorf("%w: panel identity mismatch", panel.ErrPermanent)
 		}
 	}
@@ -130,6 +141,9 @@ func (s *SubscriptionService) provision(ctx context.Context, p PanelClient, serv
 			return "", nil
 		}
 		return "", p.DeleteClientContext(ctx, n.ClientEmail)
+	}
+	if s.master != nil {
+		return s.master.deliver(ctx, n, info, missing, expiresAt.UnixMilli(), s.trafficBytes)
 	}
 	ids := server.InboundIDs
 	if len(ids) == 0 {
@@ -202,7 +216,12 @@ func (s *SubscriptionService) ReconcilePending(ctx context.Context, limit int) (
 }
 
 func (s *SubscriptionService) SyncActiveSubscriptions(ctx context.Context) (int, error) {
-	return s.nodes.ScheduleMissing(ctx, 500)
+	count, err := s.nodes.ScheduleMissing(ctx, 500)
+	if s.master != nil {
+		_, refresh := s.master.targets(ctx)
+		err = errors.Join(err, refresh)
+	}
+	return count, err
 }
 func (s *SubscriptionService) DisableExpiredSubscriptions(ctx context.Context) (int, error) {
 	return s.subs.ExpireDue(ctx, s.now().UTC(), 500)
@@ -230,12 +249,14 @@ func (s *SubscriptionService) UnifiedConfigurations(ctx context.Context, token s
 	out := make([]string, 0, len(nodes))
 	seen := map[string]bool{}
 	for _, n := range nodes {
-		if !enabled[n.ServerID] || !usable(n) {
+		if !enabled[n.ServerID] {
 			continue
 		}
-		if !seen[n.ConfigURI] {
-			seen[n.ConfigURI] = true
-			out = append(out, n.ConfigURI)
+		for _, link := range s.links(n) {
+			if !seen[link] {
+				seen[link] = true
+				out = append(out, link)
+			}
 		}
 	}
 	return out, nil

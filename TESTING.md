@@ -103,3 +103,9 @@ Invoke-Item .\docs\telegram.html
 4. Let the test entitlement expire. Check that the URL is refused, unavailable nodes retain revocation work and access stops on every panel after recovery. Verify a repeated delete is safe. Remove only the test resources.
 
 Keep screenshots, logs and bug reports free of real tokens, user identifiers, payment URLs, credentials and VPN configurations.
+
+## Native master
+
+`go test ./internal/client/panel ./internal/service ./internal/bot` covers feed isolation and parsing, catalog changes, renewal, replay, expiry handling, Telegram screens and admin navigation. PostgreSQL integration tests above cover the grant transaction and queue. These run without live credentials.
+
+For a supervised staging check, follow the [controller procedure](docs/operations.md#native-controller). Use a dedicated test grant for changes. Verify local membership, enroll a remote node, let reconciliation run, then compare UUID, expiry, bindings and both locations against the original public URL without logging it. Repeat reconciliation, renew the test grant, interrupt the remote node in a maintenance window, verify convergence, then expire only the test grant. Check that its URL stops working and monitor the remote deletion queue until empty. See [observed results](docs/amsterdam-staging.md).

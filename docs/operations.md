@@ -31,6 +31,7 @@ Use an absolute HTTP(S) base URL without credentials, query or fragment. Localho
 | --- | --- |
 | `DEFAULT_SUB_PRICE` | Positive decimal, up to 9 integer and 2 fractional digits. The 1, 3, 6 and 12 unit offers use 0%, 10%, 15% and 20% discounts. The only configured adapter charges USDT. |
 | `DEFAULT_SUB_DURATION_DAYS`, `DEFAULT_SUB_TRAFFIC_GB` | Optional. 1–36500 days per unit (default 30) and 0–8589934591 GiB per node (default 0, unlimited). |
+| `MASTER_SUB_URL` | Optional private HTTPS subscription prefix on the controller hostname, including the configured path but no client ID. Requires `PANEL_KEY`. See [native controller](#native-controller). |
 | `PANEL_KEY` | Standard Base64 of 32 random bytes. Required for any stored server or profile file. |
 | `PANEL_PREVIOUS_KEY` | Old key for the offline rotation command only. Leave unset at runtime. |
 | `PANEL_PROFILES_FILE` | Optional JSON file for admin registration. Relative paths resolve from the project or image root. |
@@ -60,7 +61,19 @@ The command applies pending migrations first. Migration 7 adds storage but leave
 
 A key mismatch or corrupt record aborts conversion. Stop, verify key versions and restore a matching backup in isolation if necessary. After an interrupted rotation verify which key authenticates before retrying. Do not clear records or generate a replacement key to recover lost data. The old binary cannot use encrypted rows. Old backups, WAL and earlier Telegram messages may still contain secrets. Restrict access, rotate previously disclosed panel logins and use a new profile when registering a replacement node.
 
+### Native controller
+
+Use the [native architecture](architecture.md#native-master-delivery) for a dedicated 3x-ui 3.13.5 master. Back up PostgreSQL, both panel databases, keys and deployment settings before cutover. Check that there is exactly one server record, enabled, with encrypted HTTPS credentials and explicit local inbound IDs. Multiple independent server records require a separate identity and data migration. Do not delete them to pass validation.
+
+Enable HTTPS subscription serving on the master and allow access only from the application network. Set `MASTER_SUB_URL` in the protected environment to that listener's HTTPS base and private subscription path. The hostname must match the encrypted controller URL. Keep `PUBLIC_BASE_URL` unchanged. Never place the private prefix or native subId in a Telegram message or proxy logs. Recreate only the bot with the updated Compose file. Use one poller.
+
+For each new location, follow [bootstrap and registration](../deploy/README.md#register-with-a-native-master). Verify the selected tag and remote address, public remark, independent REALITY key and native subscription visibility. Do not add a PostgreSQL server, panel profile or Telegram entry for it. The master owns its enrollment and remote state. New purchases use the refreshed catalog. Existing grants pick up membership on their next successful reconciliation, normally within one hour plus batch time. Verify a sample feed over trusted HTTPS and refresh the saved subscription in the client. The bot's admin menu retains statistics.
+
+To roll back to independent mode, stop the bot, verify a backup and the original local-only IDs, restore the previous image and environment, and reconcile affected jobs. The independent worker will detach remote bindings. A multiline snapshot cannot be read by the old binary until replaced. Plan a maintenance window and confirm the same public token still returns the local configuration. Never rewind the payment database to revert an image.
+
 ### Register a node
+
+The following profile form is for independent-panel installations or initial controller setup before enabling native mode.
 
 Set `PANEL_PROFILES_FILE=secrets/panels.json` and create that local file outside version control. The dedicated `secrets/` directory is mounted read-only at `/app/secrets`. Grant read access to UID 65532 and keep unrelated secrets out of the directory. Use your actual panel prefix and credentials in place of these placeholders.
 
