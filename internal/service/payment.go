@@ -3,7 +3,7 @@ package service
 import (
 	"context"
 	"errors"
-	"log"
+
 	"net/url"
 	"time"
 
@@ -26,27 +26,19 @@ type PaymentRepository interface {
 }
 type AtomicPaymentRepository interface {
 	ApplyConfirmedPayment(context.Context, string, string, int, time.Time, *model.Subscription) (*model.PaymentApplication, bool, error)
-	MarkAccessSync(context.Context, string, error) error
 }
 type PaymentSubscriptionSyncer interface {
 	PrepareSubscription(context.Context, int64, int) (*model.Subscription, error)
-	SyncPaymentSubscription(context.Context, *model.Subscription) error
 }
 type PaymentService struct {
 	payments      PaymentRepository
 	subscriptions PaymentSubscriptionSyncer
 	providers     *payment.Registry
-	notify        func(context.Context, model.Payment) func()
+	Wake          chan struct{}
 }
 
 func NewPaymentService(repo PaymentRepository, subs PaymentSubscriptionSyncer, providers *payment.Registry) *PaymentService {
 	return &PaymentService{payments: repo, subscriptions: subs, providers: providers}
-}
-
-// The transaction winner may claim the queued receipt. Its returned function may refresh
-// that same message after the panel calls finish.
-func (s *PaymentService) SetPaymentSuccessHandler(f func(context.Context, model.Payment) func()) {
-	s.notify = f
 }
 
 func (s *PaymentService) Methods() []payment.Method { return s.providers.Methods() }
@@ -105,9 +97,8 @@ func (s *PaymentService) TrackInvoice(ctx context.Context, p *model.Payment, id 
 }
 
 type PaymentResult struct {
-	Payment  *model.Payment
-	Status   model.InvoiceStatus
-	Notified bool
+	Payment *model.Payment
+	Status  model.InvoiceStatus
 }
 
 func (s *PaymentService) CheckPayment(ctx context.Context, user int64, ref string) (PaymentResult, error) {
@@ -171,26 +162,15 @@ func (s *PaymentService) verify(ctx context.Context, p *model.Payment) (PaymentR
 	if err != nil {
 		return result, err
 	}
-	app, won, err := repo.ApplyConfirmedPayment(ctx, p.Provider, p.InvoiceID, days, time.Now().UTC(), draft)
+	_, won, err := repo.ApplyConfirmedPayment(ctx, p.Provider, p.InvoiceID, days, time.Now().UTC(), draft)
 	if err != nil || !won {
 		return result, err
 	}
 
-	// A webhook disconnect after commit must not cancel delivery.
-	delivery, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
-	defer cancel()
-	var refresh func()
-	if s.notify != nil {
-		p.MessageID = app.InvoiceMessageID
-		refresh = s.notify(delivery, *p)
-		result.Notified = refresh != nil
-	}
-	syncErr := s.subscriptions.SyncPaymentSubscription(delivery, &app.Subscription)
-	if err := repo.MarkAccessSync(delivery, app.PaymentID, syncErr); err != nil {
-		log.Print("Unable to record subscription sync status")
-	}
-	if refresh != nil {
-		refresh()
+	// Both the receipt and delivery job are already durable.
+	select {
+	case s.Wake <- struct{}{}:
+	default:
 	}
 	return result, nil
 }

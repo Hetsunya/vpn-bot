@@ -16,10 +16,10 @@ import (
 )
 
 type memoryPayments struct {
-	mu                         sync.Mutex
-	p                          *model.Payment
-	applies                    int
-	applyErr, markErr, syncErr error
+	mu       sync.Mutex
+	p        *model.Payment
+	applies  int
+	applyErr error
 }
 
 func (m *memoryPayments) GetByID(_ context.Context, id string) (*model.Payment, error) {
@@ -67,10 +67,6 @@ func (m *memoryPayments) ApplyConfirmedPayment(_ context.Context, provider, id s
 	m.p.Status = "applied"
 	return &model.PaymentApplication{PaymentID: m.p.ID, Subscription: *draft, CreateClient: true}, true, nil
 }
-func (m *memoryPayments) MarkAccessSync(_ context.Context, _ string, err error) error {
-	m.syncErr = err
-	return m.markErr
-}
 
 type mockProvider struct {
 	method       payment.Method
@@ -92,18 +88,12 @@ func (f *mockProvider) Lookup(context.Context, string) (*model.PaymentConfirmati
 	return &f.confirmation, f.err
 }
 
-type fakeSubscriptions struct {
-	calls atomic.Int32
-	err   error
-}
+type fakeSubscriptions struct{}
 
 func (f *fakeSubscriptions) PrepareSubscription(_ context.Context, user int64, days int) (*model.Subscription, error) {
 	return &model.Subscription{UserTgID: user, TariffDays: days}, nil
 }
-func (f *fakeSubscriptions) SyncPaymentSubscription(_ context.Context, _ *model.Subscription) error {
-	f.calls.Add(1)
-	return f.err
-}
+
 func setupPayment(t *testing.T) (*PaymentService, *memoryPayments, *fakeSubscriptions, *mockProvider) {
 	t.Helper()
 	provider := &mockProvider{method: payment.Method{ID: "mock", Name: "Test", Currency: "EUR"}}
@@ -135,10 +125,10 @@ func TestProcessWebhookValidationAndLifecycle(t *testing.T) {
 		{"wrong invoice", func(c *model.PaymentConfirmation) { c.ProviderPaymentID = "other" }, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			s, repo, sub, provider := setupPayment(t)
+			s, repo, _, provider := setupPayment(t)
 			test.change(&provider.confirmation)
 			err := s.ProcessWebhook(context.Background(), "mock", "inv-alpha")
-			if (err == nil) != test.valid || (sub.calls.Load() == 1) != test.valid || (repo.p.Status == "applied") != test.valid {
+			if (err == nil) != test.valid || (repo.p.Status == "applied") != test.valid {
 				t.Fatalf("bad verification: %v", err)
 			}
 		})
@@ -167,9 +157,8 @@ func TestManualOwnershipAndStates(t *testing.T) {
 	}
 }
 func TestProcessWebhookIsIdempotentAndConcurrent(t *testing.T) {
-	s, repo, sub, _ := setupPayment(t)
-	var sent, edits atomic.Int32
-	s.SetPaymentSuccessHandler(func(context.Context, model.Payment) func() { sent.Add(1); return func() { edits.Add(1) } })
+	s, repo, _, _ := setupPayment(t)
+	s.Wake = make(chan struct{}, 32)
 	ctx := context.Background()
 	var wg sync.WaitGroup
 	for i := range 32 {
@@ -191,40 +180,19 @@ func TestProcessWebhookIsIdempotentAndConcurrent(t *testing.T) {
 	if err := s.ProcessWebhook(ctx, "mock", "inv-alpha"); err != nil {
 		t.Fatal(err)
 	}
-	if repo.applies != 1 || sub.calls.Load() != 1 || sent.Load() != 1 || edits.Load() != 1 {
+	if repo.applies != 1 || len(s.Wake) != 1 {
 		t.Fatal("duplicate payment, provisioning or notification")
 	}
 }
 func TestFailedApplicationCanRetry(t *testing.T) {
-	s, repo, sub, _ := setupPayment(t)
+	s, repo, _, _ := setupPayment(t)
 	repo.applyErr = errors.New("rollback")
-	if err := s.ProcessWebhook(context.Background(), "mock", "inv-alpha"); err == nil || repo.p.Status != "active" || sub.calls.Load() != 0 {
+	if err := s.ProcessWebhook(context.Background(), "mock", "inv-alpha"); err == nil || repo.p.Status != "active" || repo.applies != 0 {
 		t.Fatal("rollback lost")
 	}
 	repo.applyErr = nil
 	if err := s.ProcessWebhook(context.Background(), "mock", "inv-alpha"); err != nil || repo.applies != 1 {
 		t.Fatal("retry failed")
-	}
-}
-func TestDelayedProvisioningRetainsPayment(t *testing.T) {
-	s, repo, sub, _ := setupPayment(t)
-	sub.err = errors.New("offline")
-	repo.markErr = errors.New("database unavailable")
-	sent := false
-	s.SetPaymentSuccessHandler(func(context.Context, model.Payment) func() {
-		if sub.calls.Load() != 0 {
-			t.Fatal("receipt delayed until panel response")
-		}
-		sent = true
-		return func() {}
-	})
-	for range 2 {
-		if _, err := s.CheckPayment(context.Background(), 42, repo.p.ID); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if !sent || repo.p.Status != "applied" || repo.syncErr == nil || sub.calls.Load() != 1 {
-		t.Fatal("lost applied payment")
 	}
 }
 func TestMultipleMethodsAndLegacyOwner(t *testing.T) {

@@ -3,6 +3,10 @@ package service
 import (
 	"context"
 	"errors"
+	"net"
+	"net/url"
+	"strconv"
+	"strings"
 	"time"
 	"vpn-bot/internal/repository"
 )
@@ -12,74 +16,76 @@ type Location struct {
 	Ready bool
 }
 type Access struct {
-	Active, Expired, Retry bool
-	Until                  time.Time
-	URL                    string
-	Ready                  int
-	Locations              []Location
-	TrafficGB              int64
+	Active, Expired, Retry, Suspended bool
+	Until                             time.Time
+	PeriodStart                       *time.Time
+	TariffDays                        int
+	URL                               string
+	Ready                             int
+	Locations                         []Location
 }
 
-// Access reads the same persisted provisioning state as the subscription endpoint.
-// It never requires the panel to be online and exposes only public node names.
-func (s *SubscriptionService) Access(ctx context.Context, user int64) (Access, error) {
-	a := Access{TrafficGB: s.trafficBytes >> 30}
-	servers, err := s.servers.Locations(ctx)
+var ErrUnavailable = errors.New("safe subscription not available yet")
+
+func (s *SubscriptionService) links(a *repository.AccessRow) ([]string, error) {
+	if !a.Active || a.Suspended {
+		return nil, repository.ErrNotFound
+	}
+	if !a.Safe || s.master == nil || a.Policy != s.master.fingerprint || a.Snapshot == "" {
+		return nil, ErrUnavailable
+	}
+	links := strings.Split(a.Snapshot, "\n")
+	if len(links) != len(s.master.policy) {
+		return nil, ErrUnavailable
+	}
+	seen := map[string]bool{}
+	for _, line := range links {
+		u, err := url.Parse(line)
+		if err != nil || u.Scheme != "vless" || u.User == nil || u.User.String() != a.UUID || u.Host == "" || seen[u.Host] || u.Query().Get("security") != "reality" {
+			return nil, ErrUnavailable
+		}
+		approved := false
+		for _, target := range s.master.policy {
+			if u.Host == net.JoinHostPort(target.Host, strconv.Itoa(target.Port)) {
+				approved = true
+				break
+			}
+		}
+		if !approved {
+			return nil, ErrUnavailable
+		}
+		seen[u.Host] = true
+	}
+	return links, nil
+}
+func (s *SubscriptionService) UnifiedConfigurations(ctx context.Context, token string) ([]string, error) {
+	row, err := s.subs.ReadAccess(ctx, 0, token)
 	if err != nil {
-		return a, err
+		return nil, err
 	}
-	sub, err := s.subs.GetLatestByUserID(ctx, user)
-	if err != nil && !errors.Is(err, repository.ErrNotFound) {
-		return a, err
+	return s.links(row)
+}
+func (s *SubscriptionService) Access(ctx context.Context, user int64) (Access, error) {
+	row, err := s.subs.ReadAccess(ctx, user, "")
+	if errors.Is(err, repository.ErrNotFound) {
+		return Access{}, nil
 	}
-	var links []string
-	ready := map[int]bool{}
-	retry := map[int]bool{}
-	if sub != nil {
-		a.Until = sub.ExpiresAt
-		a.Expired = !a.Until.After(s.now())
-		a.Active = !a.Expired && sub.IsActive && sub.Status == "active"
-		if a.Active {
-			nodes, err := s.nodes.GetBySubscription(ctx, sub.ID)
-			if err != nil {
-				return Access{}, err
-			}
-			for _, n := range nodes {
-				if s.master != nil && n.ServerID == s.master.id {
-					links = s.links(n)
-				} else {
-					ready[n.ServerID] = len(s.links(n)) > 0
-				}
-				retry[n.ServerID] = n.Status == "retry"
-			}
+	if err != nil {
+		return Access{}, err
+	}
+	a := Access{Active: row.Active, Expired: !row.Until.After(time.Now()), Until: row.Until, Suspended: row.Suspended, TariffDays: row.Days, PeriodStart: row.Start}
+	links, e := s.links(row)
+	a.Retry = a.Active && (e != nil || row.Pending)
+	if e == nil {
+		for _, l := range links {
+			u, _ := url.Parse(l)
+			a.Locations = append(a.Locations, Location{u.Fragment, true})
 		}
-	}
-	for _, srv := range servers {
-		if !srv.IsActive {
-			continue
+		a.Ready = len(links)
+		a.URL = s.publicURL + "/subscription/" + row.Token
+		if strings.HasSuffix(row.URL, "/subscription/"+row.Token) && strings.HasPrefix(row.URL, "https://") {
+			a.URL = row.URL
 		}
-		a.Retry = a.Retry || retry[srv.ID]
-		if s.master != nil {
-			if srv.ID == s.master.id {
-				a.Locations = s.master.locations(links)
-				for _, loc := range a.Locations {
-					if loc.Ready {
-						a.Ready++
-					}
-				}
-			}
-			continue
-		}
-		a.Locations = append(a.Locations, Location{srv.Name, ready[srv.ID]})
-		if ready[srv.ID] {
-			a.Ready++
-		}
-	}
-	if a.Ready > 0 && sub.SubscriptionToken != "" {
-		a.URL = s.publicURL + "/subscription/" + sub.SubscriptionToken
-	}
-	if a.Active && len(a.Locations) == 0 {
-		a.Retry = true
 	}
 	return a, nil
 }

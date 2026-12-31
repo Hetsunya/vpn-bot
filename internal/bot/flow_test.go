@@ -110,7 +110,7 @@ func TestTelegramPaymentRouting(t *testing.T) {
 	command(42, "/start pay_"+ref)
 	command(43, "/start pay_"+ref)
 	command(43, "/admin")
-	b.nativeMaster = true
+
 	b.adminIDs = []int64{42}
 	command(42, "/admin")
 	for range 2 {

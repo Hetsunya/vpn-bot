@@ -4,7 +4,7 @@ package repository
 
 import (
 	"context"
-	"errors"
+
 	"fmt"
 	"os"
 	"path/filepath"
@@ -25,36 +25,10 @@ func TestPaymentApplicationPostgres(t *testing.T) {
 		t.Skip("set TEST_POSTGRES_DSN to run PostgreSQL integration tests")
 	}
 	ctx := context.Background()
-	t.Run("fresh schema applies every migration", func(t *testing.T) { _, cleanup := integrationPool(t, ctx, dsn, 7); cleanup() })
+	t.Run("fresh schema applies every migration", func(t *testing.T) { _, cleanup := integrationPool(t, ctx, dsn, 8); cleanup() })
 	t.Run("upgrade from migration 2", func(t *testing.T) { _, cleanup := integrationPool(t, ctx, dsn, 2); cleanup() })
-	t.Run("legacy claim and release", func(t *testing.T) {
-		pool, cleanup := integrationPool(t, ctx, dsn, 7)
-		defer cleanup()
-		repo := NewPaymentRepo(pool)
-		seedUser(t, ctx, pool, 1)
-		seedPayment(t, ctx, repo, "p1", 1, 101)
-		p, ok, err := repo.ClaimProcessing(ctx, "cryptobot", "101")
-		if err != nil || !ok {
-			t.Fatal("first claim", err)
-		}
-		if err := repo.ReleaseProcessing(ctx, p.ID); err != nil {
-			t.Fatal(err)
-		}
-		if _, ok, err = repo.ClaimProcessing(ctx, "cryptobot", "101"); err != nil || !ok {
-			t.Fatal("claim after failure", err)
-		}
-		if _, ok, err = repo.ClaimProcessing(ctx, "cryptobot", "101"); err != nil || ok {
-			t.Fatal("duplicate claim", err)
-		}
-		if err := repo.MarkPaid(ctx, p.ID); err != nil {
-			t.Fatal(err)
-		}
-		if err := repo.ReleaseProcessing(ctx, p.ID); !errors.Is(err, ErrNotFound) {
-			t.Fatal("release after payment", err)
-		}
-	})
 	t.Run("application semantics", func(t *testing.T) {
-		pool, cleanup := integrationPool(t, ctx, dsn, 7)
+		pool, cleanup := integrationPool(t, ctx, dsn, 8)
 		defer cleanup()
 		repo := NewPaymentRepo(pool)
 		base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -77,7 +51,7 @@ func TestPaymentApplicationPostgres(t *testing.T) {
 		}
 	})
 	t.Run("concurrent handlers apply once", func(t *testing.T) {
-		pool, cleanup := integrationPool(t, ctx, dsn, 7)
+		pool, cleanup := integrationPool(t, ctx, dsn, 8)
 		defer cleanup()
 		repo := NewPaymentRepo(pool)
 		base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -105,7 +79,7 @@ func TestPaymentApplicationPostgres(t *testing.T) {
 		}
 	})
 	t.Run("different payments preserve remaining time", func(t *testing.T) {
-		pool, cleanup := integrationPool(t, ctx, dsn, 7)
+		pool, cleanup := integrationPool(t, ctx, dsn, 8)
 		defer cleanup()
 		repo := NewPaymentRepo(pool)
 		base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -122,7 +96,7 @@ func TestPaymentApplicationPostgres(t *testing.T) {
 		}
 	})
 	t.Run("rollback and retryable sync", func(t *testing.T) {
-		pool, cleanup := integrationPool(t, ctx, dsn, 7)
+		pool, cleanup := integrationPool(t, ctx, dsn, 8)
 		defer cleanup()
 		repo := NewPaymentRepo(pool)
 		base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -145,19 +119,9 @@ func TestPaymentApplicationPostgres(t *testing.T) {
 		if err != nil || !applied {
 			t.Fatalf("apply %v %v", err, applied)
 		}
-		if err := repo.MarkAccessSync(ctx, app.PaymentID, errors.New("panel unavailable")); err != nil {
-			t.Fatal(err)
-		}
-		retry, applied, err := repo.ApplyConfirmedPayment(ctx, "cryptobot", "101", 30, base, nil)
-		if err != nil || applied || retry.SyncStatus != "retry" {
-			t.Fatalf("retry %#v applied=%v err=%v", retry, applied, err)
-		}
-		if err := repo.MarkAccessSync(ctx, app.PaymentID, nil); err != nil {
-			t.Fatal(err)
-		}
-		final, _, err := repo.ApplyConfirmedPayment(ctx, "cryptobot", "101", 30, base, nil)
-		if err != nil || final.SyncStatus != "synced" {
-			t.Fatalf("final %#v err=%v", final, err)
+		var count int
+		if err := pool.QueryRow(ctx, "SELECT count(*) FROM node_clients WHERE subscription_id=$1", app.Subscription.ID).Scan(&count); err != nil || count != 1 {
+			t.Fatal("missing durable grant job", err)
 		}
 	})
 }
@@ -209,7 +173,7 @@ func seedSubscription(t *testing.T, ctx context.Context, p *pgxpool.Pool, user i
 	t.Helper()
 	seedUser(t, ctx, p, user)
 	var server int
-	if err := p.QueryRow(ctx, `INSERT INTO servers(name,panel_url,api_secret) VALUES('s','https://node','x') RETURNING id`).Scan(&server); err != nil {
+	if err := p.QueryRow(ctx, `INSERT INTO servers(name,panel_url,api_secret) VALUES('s','https://node','x') ON CONFLICT ((true)) DO UPDATE SET name='s' RETURNING id`).Scan(&server); err != nil {
 		t.Fatal(err)
 	}
 	s := newDraft(user, expiry, 0)

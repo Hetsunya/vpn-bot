@@ -22,13 +22,7 @@ type PaymentRepo interface {
 	SetInvoiceMessage(context.Context, string, int64, int) error
 	Expire(context.Context, string) error
 	GetByProviderInvoiceID(context.Context, string, string) (*model.Payment, error)
-	// ClaimProcessing atomically moves an active payment to processing.  The
-	// boolean is false when another delivery has already claimed or paid it.
-	ClaimProcessing(context.Context, string, string) (*model.Payment, bool, error)
-	MarkPaid(context.Context, string) error
-	ReleaseProcessing(context.Context, string) error
 	ApplyConfirmedPayment(context.Context, string, string, int, time.Time, *model.Subscription) (*model.PaymentApplication, bool, error)
-	MarkAccessSync(context.Context, string, error) error
 }
 
 type paymentRepo struct{ db *pgxpool.Pool }
@@ -109,40 +103,6 @@ func (r *paymentRepo) Expire(ctx context.Context, id string) error {
 	return err
 }
 
-func (r *paymentRepo) ClaimProcessing(ctx context.Context, provider string, invoiceID string) (*model.Payment, bool, error) {
-	p := &model.Payment{}
-	err := r.db.QueryRow(ctx, `UPDATE payments SET status='processing' WHERE provider=$1 AND invoice_id=$2 AND status='active' RETURNING id, provider, user_tg_id, invoice_id, amount, asset, status, created_at, paid_at`, provider, invoiceID).Scan(&p.ID, &p.Provider, &p.UserTgID, &p.InvoiceID, &p.Amount, &p.Asset, &p.Status, &p.CreatedAt, &p.PaidAt)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, false, nil
-	}
-	if err != nil {
-		return nil, false, fmt.Errorf("claim payment: %w", err)
-	}
-	return p, true, nil
-}
-
-func (r *paymentRepo) MarkPaid(ctx context.Context, id string) error {
-	result, err := r.db.Exec(ctx, `UPDATE payments SET status='paid', paid_at=NOW() WHERE id=$1 AND status='processing'`, id)
-	if err != nil {
-		return fmt.Errorf("mark payment paid: %w", err)
-	}
-	if result.RowsAffected() == 0 {
-		return ErrNotFound
-	}
-	return nil
-}
-
-func (r *paymentRepo) ReleaseProcessing(ctx context.Context, id string) error {
-	result, err := r.db.Exec(ctx, `UPDATE payments SET status='active' WHERE id=$1 AND status='processing'`, id)
-	if err != nil {
-		return fmt.Errorf("release payment processing: %w", err)
-	}
-	if result.RowsAffected() == 0 {
-		return ErrNotFound
-	}
-	return nil
-}
-
 // ApplyConfirmedPayment atomically turns one verified invoice into one
 // subscription extension and one durable provisioning task. No panel call is
 // made while this transaction is open.
@@ -182,7 +142,7 @@ func (r *paymentRepo) ApplyConfirmedPayment(ctx context.Context, provider string
 	if _, err = tx.Exec(ctx, "SELECT tg_id FROM users WHERE tg_id=$1 FOR UPDATE", userID); err != nil {
 		return nil, false, err
 	}
-	sub, err := scanSubscription(ctx, tx, `SELECT `+subscriptionRead+` FROM subscriptions WHERE user_tg_id=$1 ORDER BY is_active DESC, expires_at DESC LIMIT 1 FOR UPDATE`, userID)
+	sub, err := scanSubscription(ctx, tx, `SELECT `+subscriptionRead+` FROM subscriptions WHERE user_tg_id=$1 ORDER BY is_active DESC, expires_at DESC,id LIMIT 1 FOR UPDATE`, userID)
 	createClient := false
 	if errors.Is(err, ErrNotFound) {
 		if draft == nil {
@@ -192,7 +152,8 @@ func (r *paymentRepo) ApplyConfirmedPayment(ctx context.Context, provider string
 			return nil, false, fmt.Errorf("subscription draft user does not match payment")
 		}
 		sub = draft
-		if _, err = tx.Exec(ctx, `INSERT INTO subscriptions (`+subscriptionColumns+`,subscription_token,status,tariff_days) VALUES ($1,$2,NULLIF($3,0),$4,$5,$6,$7,$8,$9,$10,'active',$11)`, sub.ID, sub.UserTgID, sub.ServerID, sub.ClientEmail, sub.PanelClientID, sub.SubID, sub.SubscriptionURL, sub.ExpiresAt, sub.IsActive, sub.SubscriptionToken, days); err != nil {
+		sub.ExpiresAt = now.UTC().AddDate(0, 0, days)
+		if _, err = tx.Exec(ctx, `INSERT INTO subscriptions (`+subscriptionColumns+`,subscription_token,status,tariff_days,period_start) VALUES ($1,$2,NULLIF($3,0),$4,$5,NULLIF($6,''),$7,$8,$9,$10,'active',$11,$12)`, sub.ID, sub.UserTgID, sub.ServerID, sub.ClientEmail, sub.PanelClientID, sub.SubID, sub.SubscriptionURL, sub.ExpiresAt, sub.IsActive, sub.SubscriptionToken, days, now.UTC()); err != nil {
 			return nil, false, fmt.Errorf("create subscription: %w", err)
 		}
 		createClient = true
@@ -200,14 +161,9 @@ func (r *paymentRepo) ApplyConfirmedPayment(ctx context.Context, provider string
 		return nil, false, fmt.Errorf("lock subscription: %w", err)
 	} else {
 		sub.Renew(now, days)
-		if _, err = tx.Exec(ctx, `UPDATE subscriptions SET expires_at=$1,is_active=TRUE,status='active',tariff_days=$3,updated_at=NOW() WHERE id=$2`, sub.ExpiresAt, sub.ID, days); err != nil {
+		if _, err = tx.Exec(ctx, `UPDATE subscriptions SET period_start=CASE WHEN expires_at<=timezone('UTC',$4::timestamptz) THEN $4 ELSE period_start END,expires_at=$1,is_active=TRUE,status='active',tariff_days=$3,updated_at=NOW() WHERE id=$2`, sub.ExpiresAt, sub.ID, days, now.UTC()); err != nil {
 			return nil, false, fmt.Errorf("extend subscription: %w", err)
 		}
-	}
-	// Reset obsolete revocations and make missed post-commit provisioning recoverable.
-	if _, err = tx.Exec(ctx, `UPDATE node_clients SET status=CASE WHEN status='provisioned' THEN status ELSE 'pending' END,
- next_sync_at=now(),consecutive_failures=0,updated_at=now() WHERE subscription_id=$1`, sub.ID); err != nil {
-		return nil, false, fmt.Errorf("schedule renewal: %w", err)
 	}
 	if _, err = tx.Exec(ctx, `UPDATE payments SET status='applied', paid_at=$1 WHERE id=$2`, now, paymentID); err != nil {
 		return nil, false, fmt.Errorf("mark payment applied: %w", err)
@@ -222,21 +178,6 @@ func (r *paymentRepo) ApplyConfirmedPayment(ctx context.Context, provider string
 		return nil, false, fmt.Errorf("commit payment application: %w", err)
 	}
 	return &model.PaymentApplication{PaymentID: paymentID, InvoiceMessageID: messageID, Subscription: *sub, CreateClient: createClient, SyncStatus: "pending"}, true, nil
-}
-
-func (r *paymentRepo) MarkAccessSync(ctx context.Context, paymentID string, syncErr error) error {
-	if syncErr == nil {
-		_, err := r.db.Exec(ctx, `UPDATE payment_applications SET sync_status='synced', sync_attempts=sync_attempts+1, last_sync_error=NULL, synced_at=NOW() WHERE payment_id=$1`, paymentID)
-		if err != nil {
-			return fmt.Errorf("mark access synced: %w", err)
-		}
-		return nil
-	}
-	_, err := r.db.Exec(ctx, `UPDATE payment_applications SET sync_status='retry', sync_attempts=sync_attempts+1, last_sync_error=$2 WHERE payment_id=$1`, paymentID, "node synchronization pending")
-	if err != nil {
-		return fmt.Errorf("mark access sync retry: %w", err)
-	}
-	return nil
 }
 
 type rowQuerier interface {

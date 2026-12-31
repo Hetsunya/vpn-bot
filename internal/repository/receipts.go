@@ -16,7 +16,7 @@ func (r ReceiptStore) Pending(ctx context.Context) ([]string, error) {
 		return nil, err
 	}
 	rows, err := r.DB.Query(ctx, `SELECT payment_id FROM payment_receipts WHERE state='pending'
- AND available_at<=now() AND updated_at<now()-interval '30 seconds' ORDER BY available_at LIMIT 25`)
+ AND available_at<=now() ORDER BY available_at LIMIT 25`)
 	if err != nil {
 		return nil, err
 	}

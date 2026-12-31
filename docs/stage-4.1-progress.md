@@ -9,3 +9,7 @@ Crypto Pay stays behind the provider contract. F01 remains an unresolved commerc
 ## Increment 1
 
 F03/F08/F13/F14/F16. Removed fallback provisioning, first-inbound generation, independent Telegram registration and traffic display. Native policy checks explicit topology and approved destinations. Config and panel unit tests passed on Windows. The old independent service fixtures are being replaced with native PostgreSQL fixtures in increment 2. Application wiring and delivery storage are pending. No runtime release at this checkpoint.
+
+## Increment 2
+
+F03/F04/F06–09/F11/F13–18 application work. Migration 8, operator commands, one leased revisioned job, validated downloads, independent workers and Telegram startup, UTC and period tracking. Local `go test -tags integration ./...` passed on isolated PostgreSQL 17 with synthetic TLS panel tests for both policies, uncertain create, delayed delete versus renewal, expired lease, rotation, replacement, suspension, transient feed and contraction. The lease test caught and fixed a nullable comparison for late finishers. Pending settlement recovery, populated v7 upgrade, additional failure coverage, full CI and documentation. No live verification.

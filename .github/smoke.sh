@@ -45,9 +45,12 @@ services:
       CRYPTO_ENABLED: "false"
       CRYPTO_API_URL: ""
       CRYPTO_API_TOKEN: ""
-      PANEL_KEY: ""
+      PANEL_KEY: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+      MASTER_SUB_URL: https://master.invalid/sub
+      MASTER_TOPOLOGY: remote-only
+      MASTER_TARGETS: 1=example.org:443
       PANEL_PREVIOUS_KEY: ""
-      PANEL_PROFILES_FILE: ""
+
       DEFAULT_SUB_PRICE: "1.00"
       DEFAULT_SUB_DURATION_DAYS: "30"
       DEFAULT_SUB_TRAFFIC_GB: "0"
@@ -98,6 +101,8 @@ build=--no-build
 if [[ ${SMOKE_REBUILD:-0} == 1 ]]; then build=--build; fi
 up() { "${compose[@]}" up -d "$build" --wait --wait-timeout 100; }
 "${compose[@]}" config --quiet
+if [[ $build == --build ]]; then "${compose[@]}" build bot; build=--no-build; fi
+echo '{"Name":"test","PanelURL":"https://master.invalid/manage","PanelUsername":"mock","PanelPassword":"fake"}' | "${compose[@]}" run --rm -T bot -init-controller
 up
 count=$(find migrations -name '*.up.sql' | wc -l)
 [[ $(sql 'select count(*) from schema_migrations') -eq $count ]]

@@ -17,7 +17,7 @@ import (
 	"gopkg.in/telebot.v3"
 
 	"vpn-bot/assets/bot"
-	"vpn-bot/internal/config"
+
 	"vpn-bot/internal/model"
 	"vpn-bot/internal/service"
 )
@@ -301,19 +301,6 @@ func TestNoDuplicateSendOnAmbiguousReceipt(t *testing.T) {
 		refresh, state, delay := b.PaymentReceived(t.Context(), model.Payment{UserTgID: 42})
 		if refresh != nil || state != tc.state || delay != tc.delay || sends.Load() != 1 {
 			t.Fatal("unsafe receipt fallback", state, delay, sends.Load())
-		}
-	}
-}
-
-func TestAdminServerFormUsesOnlyProfile(t *testing.T) {
-	b := Bot{profiles: map[string]config.PanelProfile{"east": {URL: "https://private.example", Username: "test", Password: "private"}}}
-	srv, err := b.serverInput("Name: East\nProfile: east\nInbounds: 1, 2")
-	if err != nil || len(srv.InboundIDs) != 2 || srv.PanelPassword != "private" {
-		t.Fatal("profile unavailable", err)
-	}
-	for _, entry := range []string{"Name: East\nProfile: missing", "Name: East\nProfile: east\nPassword: private", "Name: East\nProfile: east\nInbounds: -1"} {
-		if _, err := b.serverInput(entry); err == nil {
-			t.Fatal("unsafe profile accepted")
 		}
 	}
 }

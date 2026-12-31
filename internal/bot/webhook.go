@@ -12,16 +12,21 @@ import (
 	"time"
 
 	"vpn-bot/internal/payment"
+	"vpn-bot/internal/repository"
 	"vpn-bot/internal/service"
 )
 
 type WebhookServer struct {
 	payService *service.PaymentService
-	subService *service.SubscriptionService
-	addr       string
-	server     *http.Server
-	Ready      func(context.Context) error
-	slots      chan struct{}
+	subService interface {
+		UnifiedConfigurations(context.Context, string) ([]string, error)
+	}
+	hooks  chan struct{}
+	addr   string
+	server *http.Server
+	Ready  func(context.Context) error
+	Fresh  func() bool
+	slots  chan struct{}
 }
 
 // NewWebhookServer accepts either a port ("8080") or an HTTP address (":8080").
@@ -29,7 +34,7 @@ func NewWebhookServer(port string, payService *service.PaymentService, providers
 	if len(port) > 0 && !strings.Contains(port, ":") {
 		port = ":" + port
 	}
-	ws := &WebhookServer{payService: payService, addr: port, slots: make(chan struct{}, 32)}
+	ws := &WebhookServer{payService: payService, addr: port, hooks: make(chan struct{}, 8), slots: make(chan struct{}, 32)}
 	if len(subscriptions) > 0 {
 		ws.subService = subscriptions[0]
 	}
@@ -49,6 +54,14 @@ func NewWebhookServer(port string, payService *service.PaymentService, providers
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("GET /livez", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+	mux.HandleFunc("GET /workersz", func(w http.ResponseWriter, _ *http.Request) {
+		if ws.Fresh == nil || !ws.Fresh() {
+			http.Error(w, "worker stale", 503)
+			return
+		}
+		w.WriteHeader(204)
 	})
 	ws.server = &http.Server{Addr: ws.addr, Handler: mux, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 150 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 << 10}
 	return ws
@@ -82,8 +95,13 @@ func (ws *WebhookServer) handleSubscription(w http.ResponseWriter, r *http.Reque
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
 	configs, err := ws.subService.UnifiedConfigurations(ctx, token)
-	if err != nil {
+	if errors.Is(err, repository.ErrNotFound) {
 		http.NotFound(w, r)
+		return
+	}
+	if err != nil || len(configs) == 0 {
+		w.Header().Set("Retry-After", "30")
+		http.Error(w, "temporarily unavailable", 503)
 		return
 	}
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
@@ -106,6 +124,13 @@ func (ws *WebhookServer) webhook(provider string, v payment.WebhookVerifier) htt
 		if r.Method != http.MethodPost {
 			w.Header().Set("Allow", "POST")
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		select {
+		case ws.hooks <- struct{}{}:
+			defer func() { <-ws.hooks }()
+		default:
+			http.Error(w, "busy", 503)
 			return
 		}
 		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))

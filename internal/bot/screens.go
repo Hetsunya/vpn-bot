@@ -6,7 +6,6 @@ import (
 	"strings"
 	"time"
 
-	"vpn-bot/internal/client/panel"
 	"vpn-bot/internal/model"
 	"vpn-bot/internal/payment"
 	"vpn-bot/internal/service"
@@ -67,14 +66,13 @@ func duration(d time.Duration) string {
 	}
 	return fmt.Sprintf("%d дн. %d ч", int(d.Hours())/24, int(d.Hours())%24)
 }
-func limit(gb int64) string {
-	if gb == 0 {
-		return "Трафик без ограничений"
-	}
-	return fmt.Sprintf("%d ГБ на каждом сервере", gb)
-}
+
+const unlimited = "Трафик без ограничений"
+
 func status(a service.Access) string {
 	switch {
+	case a.Suspended:
+		return "Подписка приостановлена"
 	case a.Expired:
 		return "Срок подписки истёк"
 	case !a.Active && !a.Until.IsZero():
@@ -147,12 +145,12 @@ func subscription(a service.Access, now time.Time, paid bool) screen {
 		s.Text = "<b>Оплата получена</b>\n" + status(a)
 	}
 	if a.Active {
-		s.Text += "\n\n<blockquote>До  <b>" + date(a.Until) + "</b>\nОсталось  ·  " + duration(a.Until.Sub(now)) + "\n" + availability(a) + "\n" + limit(a.TrafficGB) + "</blockquote>"
+		s.Text += "\n\n<blockquote>До  <b>" + date(a.Until) + "</b>\nОсталось  ·  " + duration(a.Until.Sub(now)) + "\n" + availability(a) + "\n" + unlimited + "</blockquote>"
 		if a.Retry {
 			if a.Ready == 0 {
 				s.Text += "\n\nПовторим настройку автоматически. Платить ещё раз не нужно."
 			} else {
-				s.Text += "\n\n<i>Остальные серверы подключим автоматически.</i>"
+				s.Text += "\n\n<i>Обновление доступа ещё не подтверждено.</i>"
 			}
 		} else if a.Ready < len(a.Locations) {
 			s.Text += "\n\n<i>Обновите статус чуть позже.</i>"
@@ -253,7 +251,7 @@ func instructions(origin string) screen {
 }
 func term(months int) string { return fmt.Sprintf("%d %s", months, monthsWord(months)) }
 func (b *Bot) plans(methods []payment.Method, origin string) screen {
-	s := screen{Banner: "plans", Text: "<b>Выберите срок подписки</b>\nВсе локации по одной ссылке\n" + limit(b.traffic)}
+	s := screen{Banner: "plans", Text: "<b>Выберите срок подписки</b>\nВсе локации по одной ссылке\n" + unlimited}
 	if len(methods) == 0 {
 		s.Text = "<b>Оплата временно недоступна</b>\n\nСейчас нет доступных способов оплаты. Попробуйте позже."
 	} else {
@@ -295,7 +293,7 @@ func prices(t payment.Plan, methods []payment.Method) string {
 	return strings.Join(labels, " / ")
 }
 func (b *Bot) methods(t payment.Plan, methods []payment.Method) screen {
-	s := screen{Banner: "payment", Text: fmt.Sprintf("<b>Выберите способ оплаты</b>\n\n<blockquote>%s  ·  %d дн.\nВсе локации\n%s</blockquote>", term(t.Months), t.Days, limit(b.traffic))}
+	s := screen{Banner: "payment", Text: fmt.Sprintf("<b>Выберите способ оплаты</b>\n\n<blockquote>%s  ·  %d дн.\nВсе локации\n%s</blockquote>", term(t.Months), t.Days, unlimited)}
 	for i, m := range methods {
 		amount := prices(t, []payment.Method{m})
 		width := max(8, 27-len([]rune(amount)))
@@ -372,31 +370,6 @@ func monthsWord(months int) string {
 	default:
 		return "месяцев"
 	}
-}
-
-func formatTraffic(t *panel.ClientTraffic) string {
-	if t == nil {
-		return "0 MB / ∞"
-	}
-
-	return formatBytes(t.Up+t.Down) + " / " + func() string {
-		if t.Total <= 0 {
-			return "∞"
-		}
-
-		return formatBytes(t.Total)
-	}()
-}
-
-func formatBytes(v int64) string {
-	const gb = int64(1024 * 1024 * 1024)
-	const mb = int64(1024 * 1024)
-
-	if v < gb {
-		return fmt.Sprintf("%.0f MB", float64(v)/float64(mb))
-	}
-
-	return fmt.Sprintf("%.2f GB", float64(v)/float64(gb))
 }
 
 func (b *Bot) isAdmin(tgID int64) bool {
