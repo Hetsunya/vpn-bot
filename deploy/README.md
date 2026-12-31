@@ -2,7 +2,7 @@
 
 This procedure installs one independent 3x-ui 3.13.5 panel with its bundled Xray and one empty VLESS TCP REALITY inbound. Registration with another 3x-ui panel is a separate, optional action. Neither script updates Telegram, PostgreSQL, payments or bot subscriptions.
 
-**Status** — tested with real panel binaries on isolated Linux networks. No new VPS has been deployed. The [Frankfurt staging report](../docs/frankfurt-staging.md) still lists a direct browsing failure. Resolve that acceptance gate before deploying a second live node.
+[Amsterdam staging](../docs/amsterdam-staging.md) verified this procedure on Ubuntu amd64, including reboot, remote registration and real traffic through the node. External mobile access remains unreliable.
 
 ## Prerequisites
 
@@ -23,7 +23,7 @@ args=(--name edge-01 --location "Test Region" --controller-ip 192.0.2.10
 bash deploy/bootstrap-node.sh "${args[@]}" --dry-run
 ```
 
-Read the [Let's Encrypt subscriber agreement](https://letsencrypt.org/repository/). After accepting it and satisfying the live rollout gate, run on the new host.
+Read the [Let's Encrypt subscriber agreement](https://letsencrypt.org/repository/). After accepting it, run on the new host.
 
 ```bash
 sudo bash deploy/bootstrap-node.sh "${args[@]}" --accept-tos
@@ -53,6 +53,8 @@ The script verifies SHA-256 pins for the [3x-ui release](https://github.com/MHSa
 On an empty installation, the panel's `migrate` command creates SQLite. One offline transaction inserts the first administrator with a bcrypt hash and the initial HTTPS listener settings. The CLI's password flag would expose the value in process arguments. This version-specific seed avoids passing it there or printing the generated first login. Subsequent operations use the panel API. Each new inbound gets an independent Xray key pair and short ID. Only an empty inbound list on first setup authorizes creation. No client is created by the bootstrap.
 
 `/etc/vpn-node/` is root-only. It contains the public setup options in `config`, the protected panel login and path in `admin.json`, scoped enrollment data in `node.json`, progress markers, ACME account data and certificate material. Back this up securely together with the complete `/etc/x-ui/` directory, including the panel's database and encryption material. Use a consistent SQLite backup or stop the service for a cold backup. Treat both directories as secrets. Never post file contents, dumps, signed URLs, private paths or raw panel logs. Keep the setup directory and scripts writable only by trusted administrators.
+
+A provider image can mask `ufw.service` even when the live rules work. Bootstrap unmasks and enables the unit and installs `20-vpn-node-firewall.conf` under the x-ui unit drop-in directory. Every panel start requires UFW and runs the installed firewall check first. If startup fails, inspect `systemctl is-enabled ufw`, `systemctl is-active ufw`, `/etc/ufw/ufw.conf` and the ordered rules from an SSH or console session. Restore the controller allow rule and general panel deny before restarting. Keep the entire deploy directory together, including `firewall.sh`.
 
 Rerunning the same command checks the installation instead of rotating credentials, replacing inbounds or registering another node. It refuses unrelated installations, missing state, changed arguments and conflicting records. It does not implement upgrades or automatic adoption. If interrupted, correct the cause and rerun with identical arguments. If files or markers disagree, inspect and restore the matching backup. Do not delete the database, registration file or key to make a retry pass.
 
@@ -114,7 +116,7 @@ The [upstream multi-node guide](https://docs.sanaei.dev/docs/operations/multi-no
 | Authentication | Sessions use login and CSRF. Bearer tokens have explicit scopes. Verified mTLS can supply node-sync identity. [Token issuance](https://github.com/MHSanaei/3x-ui/blob/v3.13.5/internal/web/service/panel/api_token.go) returns the secret once. The bootstrap uses the session to issue `node-sync`, which includes powerful inbound and client write permissions. The [node request contract](https://github.com/MHSanaei/3x-ui/blob/v3.13.5/internal/web/service/node_contract.go) supports a verified TLS mode and selected tags. |
 | Inbounds and clients | The node-sync allowlist covers inbound and client creation, updates, deletion and traffic operations. The [traffic sync job](https://github.com/MHSanaei/3x-ui/blob/v3.13.5/internal/web/job/node_traffic_sync_job.go) can adopt selected remote inbounds. IDs are panel-local. The master can attach a client to local and remote inbounds. |
 | Recovery | [Heartbeat](https://github.com/MHSanaei/3x-ui/blob/v3.13.5/internal/web/job/node_heartbeat_job.go), [configuration retries](https://github.com/MHSanaei/3x-ui/blob/v3.13.5/internal/web/job/node_config_sync.go) and [ambiguous push handling](https://github.com/MHSanaei/3x-ui/blob/v3.13.5/internal/web/runtime/inbound_reconcile_retry.go) track health and reconcile drift. Cross-panel changes can conflict. No exactly-once guarantee or complete outage recovery is assumed. |
-| Unified links | [Subscription lookup and address selection](https://github.com/MHSanaei/3x-ui/blob/v3.13.5/internal/sub/service.go) match `subId` members across inbounds and resolve node addresses. The [upstream README](https://github.com/MHSanaei/3x-ui/blob/v3.13.5/README.md) also describes JSON and Clash. Only plain VLESS output was tested. Native subscription serving stays disabled on these new nodes. |
+| Unified links | [Subscription lookup and address selection](https://github.com/MHSanaei/3x-ui/blob/v3.13.5/internal/sub/service.go) match `subId` members across inbounds and resolve node addresses. The [upstream README](https://github.com/MHSanaei/3x-ui/blob/v3.13.5/README.md) also describes JSON and Clash. Plain VLESS and Base64-encoded VLESS lists were exercised. Native subscription serving stays disabled on these new nodes. |
 
 A native master could eventually centralize client fan-out and link generation. It does not own the bot's payment transactions, entitlement expiry, existing tokens or per-node retry history. Keep the [current Go architecture](../docs/architecture.md) until identity mapping, failure isolation, quota semantics, revocation and URL continuity have a tested migration plan.
 
@@ -124,4 +126,4 @@ Run `bash deploy/test.sh` and `shellcheck deploy/*.sh` on Linux. [CI](../.github
 
 Local isolated tests used a Debian 12 master and Ubuntu 24.04 remote, 3x-ui 3.13.5 and Xray 26.12.22 on amd64, with locally trusted test certificates. Registering twice left one online record. The master adopted one remote inbound. A synthetic client attached to both inbounds appeared on the remote. A test-only master HTTPS feed returned two VLESS entries with the same UUID and the remote address. A stopped node probed offline and recovered on restart. A separate 1 CPU, 1 GB container exercised repeat setup and key preservation with simulated host services, firewall, preflight and ACME issuance.
 
-Before live use, verify clean VPS startup, persistent swap and SSH after reboot, provider firewall behavior, real certificate issuance and scheduled rotation, native adoption and client traffic from another network. Exercise an offline renewal, conflicting changes, expiry and revocation on isolated grants. Verify arm64 separately. No live deployment or bot migration is implied.
+See [live validation](../docs/amsterdam-staging.md) for the two-host results. Scheduled certificate replacement, arm64 and conflicting master changes still need independent tests.

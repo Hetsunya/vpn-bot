@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck source-path=SCRIPTDIR
 set +x
 set -Eeuo pipefail
 export LC_ALL=C
@@ -15,6 +16,10 @@ trap 'echo "Node health check failed. Inspect services and deploy/README.md." >&
 # shellcheck source=/dev/null
 source /etc/vpn-node/config
 : "${controller:?}" "${xray_port:?}" "${panel_port:?}"
+# shellcheck source=firewall.sh
+source "$(dirname -- "$0")/firewall.sh"
+check_firewall_boot
+grep -q '^ENABLED=yes' /etc/ufw/ufw.conf
 grep -q '^IPV6=yes' /etc/default/ufw
 rules=$(ufw status)
 grep -q '^Status: active' <<<"$rules"

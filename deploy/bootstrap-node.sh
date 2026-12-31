@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck source-path=SCRIPTDIR
 set +x
 set -Eeuo pipefail
 umask 077
@@ -132,13 +133,31 @@ else
     config >"$state/config.tmp"
     mv "$state/config.tmp" "$state/config"
 fi
+protect_panel() {
+    # shellcheck source=firewall.sh
+    source ./firewall.sh
+    grep -q '^ENABLED=yes' /etc/ufw/ufw.conf || fail 'UFW boot rules disabled.'
+    enable_firewall_boot
+    bash healthcheck.sh --firewall-only
+    install -m 700 healthcheck.sh firewall.sh "$state/"
+    install -d -m 755 "$unit.d"
+    cat >"$unit.d/20-vpn-node-firewall.conf" <<'UNIT'
+[Unit]
+Requires=ufw.service
+After=ufw.service
+[Service]
+ExecStartPre=/bin/bash /etc/vpn-node/healthcheck.sh --firewall-only
+UNIT
+    chmod 644 "$unit.d/20-vpn-node-firewall.conf"
+    systemctl daemon-reload
+}
 if [[ -f $state/installed ]]; then
     stage='existing installation verification'
     for path in "$state/admin.json" "$state/node.json" "$state/tls/privkey.pem" /etc/x-ui/x-ui.db "$home/x-ui"; do
         [[ -s $path ]] || fail 'Incomplete managed installation. Restore the matching backup.'
     done
     [[ $("$home/x-ui" -v 2>&1) == 3.13.5 ]] || fail 'Unexpected installed panel version.'
-    bash healthcheck.sh --firewall-only
+    protect_panel
     systemctl enable --now vpn-node-renew.timer x-ui
     bash healthcheck.sh
     summary
@@ -214,7 +233,7 @@ ufw allow "$xray_port/tcp" >/dev/null
 ufw prepend deny "$panel_port/tcp" >/dev/null
 ufw prepend allow proto tcp from "$controller" to any port "$panel_port" >/dev/null
 ufw --force enable >/dev/null
-bash healthcheck.sh --firewall-only
+protect_panel
 stage='certificate and systemd services'
 install -m 700 renew.sh "$state/renew.sh"
 cat >/etc/systemd/system/vpn-node-renew.service <<'UNIT'
