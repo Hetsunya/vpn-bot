@@ -1,12 +1,12 @@
 # OBHOD VPN bot
 
-A Go service for selling renewable VPN access through a Russian-language Telegram bot. One subscription gives a user one stable URL for all successfully provisioned active nodes. The application is an MVP. Live payment, Telegram rendering and Xray tunnel acceptance are still [release gates](ROADMAP.md).
+A Go service for selling renewable VPN access through a Russian-language Telegram bot. One subscription gives a user one stable URL for all successfully provisioned active nodes. The application is an MVP. [Two-location staging](docs/amsterdam-staging.md) is functional. See the [roadmap](ROADMAP.md) for production checks.
 
 ## Features and architecture
 
 - Private Telegram menus, six embedded banners, manual invoice checks, return links, an optional signed webhook and administrator controls.
 - Provider-independent checkout with a Crypto Pay adapter. PostgreSQL records the grant and queues a receipt in one transaction. Retryable node work runs independently of message delivery.
-- A per-server 3x-ui client, encrypted panel credentials and a unified plain-text VLESS/REALITY feed. A failed node can recover without another payment.
+- One [native 3x-ui master](docs/operations.md#native-controller) distributes a client across locations. PostgreSQL stores encrypted controller credentials and a verified VLESS/REALITY snapshot behind the original subscription URL. Independent panels remain supported for existing installations.
 
 `cmd/bot` wires a modular monolith. Telegram and HTTP handlers call services that use PostgreSQL repositories and external adapters. See the [architecture and checkout flow](docs/architecture.md) for diagrams, table relationships, adapter contracts and worker behavior.
 

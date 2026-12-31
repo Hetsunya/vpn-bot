@@ -2,7 +2,7 @@
 
 ## Project status
 
-The MVP supports one renewable entitlement across independently managed nodes. Automated acceptance uses isolated PostgreSQL 16, local Docker and simulated external APIs. The first [Frankfurt staging rollout](docs/frankfurt-staging.md) recovered a paid entitlement on 3x-ui 3.13.5. Production still requires independent client acceptance, backup restoration and production host preparation.
+[Staging](docs/amsterdam-staging.md) serves Frankfurt and Amsterdam from one native 3x-ui 3.13.5 master behind the original paid URL. Go retains payment and entitlement ownership. Frankfurt-to-Amsterdam traffic satisfies staging acceptance. External mobile connectivity remains an unresolved provider limitation and does not gate application testing.
 
 `[x]` completed and verified · `[~]` partial · `[ ]` planned · `[!]` unresolved
 
@@ -16,16 +16,17 @@ The MVP supports one renewable entitlement across independently managed nodes. A
 - [x] **Panel credentials.** Migration 7 preserves old records for explicit encryption. Tests verify authenticated storage, rotation, tamper detection and the profile-based admin form. Operators still need to convert each existing database.
 - [x] **Local verification (TEST-01).** Unit, race, database and mock integration tests plus container startup, clean shutdown, restart, rebuild and persistent volume checks. See [TESTING.md](TESTING.md).
 
-## In progress
+- [x] **[Node automation](deploy/README.md).** Live Ubuntu amd64 bootstrap, IP certificate issuance, persistent firewall and swap, SSH after reboot, scoped enrollment, repeat registration and native adoption passed.
+- [x] **Native multi-node access (NODE-02).** The paid URL, existing UUID and expiry survived cutover and restart. Two valid configurations, Telegram rendering, synthetic renewal, duplicate prevention, offline recovery and eventual deletion were verified. A simulated catalog change exercises automatic enrollment for existing grants.
 
-- [~] **High · Validate [node bootstrap and native registration](deploy/README.md).** Isolated 3x-ui 3.13.5 panels verified replay-safe registration, remote inbound adoption, synthetic client sync, two native VLESS entries and reconnect. After Frankfurt acceptance and restored host access, verify fresh VPS setup, SSH and swap after reboot, ACME issuance and renewal, firewall isolation and client traffic. Keep the bot as the sole writer for existing subscriptions.
+## In progress
 
 - [~] **High · Validate checkout and presentation on real devices.** Run the [testnet and Telegram checklist](TESTING.md#manual-acceptance) with an isolated bot, test funds and desktop and mobile clients. Compare the [phone](docs/telegram-mobile.png) and [desktop](docs/telegram-desktop.png) samples. Record versions, copy behavior, return navigation, delivery and idempotency with and without a public signed webhook.
 - [~] **High · Validate hosted CI and GHCR.** Hosted CI passed for the staging fix. Its scanned artifact was verified and loaded on Frankfurt. Keep the [protected release path](docs/deployment.md#github-setup) separate and verify release tag immutability before production.
 
 ## Next priorities
 
-1. [~] **High · Validate 3x-ui and Xray (NODE-02).** Frankfurt verified the lookup envelope, single-client creation, encrypted restart, UUID-preserving update and HTTPS feed. Happ imported Frankfurt but direct browsing timed out. Isolate the external path failure before adding another node. Then test node outages, renewal and revocation using isolated grants.
+1. [~] **High · Qualify the master for production.** Check quota accounting, large catalogs, cold standby recovery and revocation during sustained outages. Confirm subscription refresh on a supported client when suitable infrastructure is available. Keep independent-panel mode for deployments that have not migrated.
 2. [~] **High · Rehearse staging and restore.** The staging proxy passed HTTPS, invalid token, rate limit and request log checks. Verify the next scheduled certificate renewal, encrypted backup restoration, key recovery, rollback compatibility and alerting for old retries before enabling paid traffic.
 
 ## Future improvements

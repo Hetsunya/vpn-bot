@@ -18,3 +18,26 @@ An isolated master client retained one UUID across two bindings. The private mas
 An Xray client in Frankfurt carried HTTP and HTTPS directly through Amsterdam before and after reboot. The IPv4 exit matched Amsterdam and an IPv6-capable target saw the assigned IPv6. Ten successive post-reboot HTTPS requests succeeded. A Windows test and cellular Happ browsing timed out despite successful phone import of the single Amsterdam profile. The external network limitation remains unresolved. Frankfurt-to-Amsterdam traffic satisfies staging acceptance. Full Happ refresh remains unobserved.
 
 For infrastructure rollback, stop new enrollments, check active grants and remove remote bindings through the master before disabling the native node. Preserve the local inbound and verify the original feed. Never restore an old panel database over newer entitlements. For disaster recovery, stop x-ui, preserve the current SQLite files including sidecars, and restore a consistent database and matching keys/configuration together after reviewing intervening changes. Keep backups root-only and off Git.
+
+## Stage 3.2 · 31 December 2026 UTC
+
+The original paid URL now serves **Frankfurt and Amsterdam**. The paid user, subscription record, bearer token, stored URL, expiry, payment records and UUID matched their pre-cutover values. PostgreSQL remains at migration 7. No customer payment or token change was needed.
+
+- Root-only backups under `/root/vpn-stage32` on each host include the corresponding consistent SQLite and configuration copies. Frankfurt also has an application settings archive, a custom-format PostgreSQL dump and an entitlement comparison digest. Checksums and the dump catalog were checked. A full restore was not exercised.
+- The existing encrypted controller row selects local ID 1. Go also discovers adopted inbound 2. Frankfurt allows the private native HTTPS listener on TCP 2096 only from the staging Docker bridge and locally. Its protected prefix goes in `MASTER_SUB_URL`. The public nginx listener stays on 8443. If the Docker network is recreated, recheck the bridge name, subnet and source rules for both 2053 and 2096.
+- A local Docker build was transferred over SSH and its digest compared on the host. The operator stopped the previous poller, advanced only the existing provisioned job's `next_sync_at` and started the replacement. The worker attached the missing binding. The original HTTPS response contained two VLESS links matching the native feed, including each node's own key, SNI, short ID, address and port. Only public location labels are retained.
+- A controlled master restart and bot restart followed by repeated delivery left one client on each panel and the same two links. A read-only staging check using the paid grant rendered **2 из 2** on both Telegram screens. This checked the renderer, not a message sent to the customer. Refresh the existing subscription in Happ to request the two links. The device refresh was not tested.
+- A temporary test process used the Go service with an isolated PostgreSQL container, a new synthetic grant and the live master. Creation, renewal, replay, expiry and revocation passed. Remote expiry and UUID matched after renewal. The test client and pending deletion cleared. The previous live reboot demonstrated native outage recovery. Automated tests simulate an additional adopted inbound. No third VPS was enrolled.
+
+Operate from `/opt/vpn-bot` on Frankfurt. Use the protected staging environment and keep the local image until a reviewed release is selected.
+
+```bash
+dc=(docker compose -p vpn-staging -f docker-compose.yml -f docker-compose.release.yml)
+"${dc[@]}" ps
+"${dc[@]}" restart bot
+curl -fsS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8080/healthz
+```
+
+Expect HTTP 204. For a stale feed, inspect job status and retry category without selecting tokens or URIs. Check the controller catalog, subscription visibility, master-to-node queue and private TLS reachability. For rollback follow the [controller procedure](operations.md#native-controller) and use the saved Compose and environment settings. The previous worker selects only Frankfurt. Restoring that worker removes Amsterdam access on reconciliation.
+
+**Decision.** Use the native master as the only panel writer for this deployment. Keep PostgreSQL grants, the delivery lease and cached public feed. Production still needs restore drills, quota and failure testing at scale, scheduled certificate replacement and an independent client check on suitable infrastructure.
