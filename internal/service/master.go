@@ -54,7 +54,7 @@ func (s *SubscriptionService) EnableMaster(servers []model.Server, feed, mode, r
 			return errors.New("approve each distinct local ID in MASTER_TARGETS")
 		}
 	}
-	s.master = &masterPanel{id: v.ID, feed: feed, local: v.InboundIDs, policy: p, api: panel.NewClient(v.PanelURL, v.PanelUsername, v.PanelPassword), fingerprint: fmt.Sprintf("%x", sha256.Sum256([]byte(mode+"|"+raw+"|"+v.PanelURL+fmt.Sprint(v.InboundIDs))))}
+	s.master = &masterPanel{id: v.ID, feed: feed, local: v.InboundIDs, policy: p, api: panel.NewClient(v.PanelURL, v.PanelUsername, v.PanelPassword), fingerprint: fmt.Sprintf("%x", sha256.Sum256([]byte(mode+"|"+raw+"|"+v.PanelURL+"|"+feed+fmt.Sprint(v.InboundIDs))))}
 	return nil
 }
 func (m *masterPanel) targets(ctx context.Context) ([]panel.Target, error) {
@@ -85,6 +85,10 @@ func (s *SubscriptionService) deliver(ctx context.Context, j *repository.Job) (s
 	m := s.master
 	if m == nil || m.id != j.ServerID {
 		return "", panel.ErrPermanent
+	}
+	targets, err := m.targets(ctx)
+	if err != nil {
+		return "", err
 	}
 	current := func() error { return s.jobs.Current(ctx, j) }
 	info, err := m.api.GetClientContext(ctx, j.Email)
@@ -122,10 +126,16 @@ func (s *SubscriptionService) deliver(ctx context.Context, j *repository.Job) (s
 		if err = current(); err != nil {
 			return "", err
 		}
-		return "", m.api.DeleteClientContext(ctx, j.Email)
-	}
-	targets, err := m.targets(ctx)
-	if err != nil {
+		if err = m.api.DeleteClientContext(ctx, j.Email); err != nil {
+			return "", err
+		}
+		_, err = m.api.GetClientContext(ctx, j.Email)
+		if errors.Is(err, panel.ErrClientNotFound) {
+			return "", nil
+		}
+		if err == nil {
+			err = errors.New("deletion not yet confirmed")
+		}
 		return "", err
 	}
 	ids := make([]int, len(targets))

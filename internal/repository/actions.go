@@ -30,11 +30,14 @@ func Administer(ctx context.Context, db *pgxpool.Pool, id string, actor int64, a
 			}
 			_, err = tx.Exec(ctx, "UPDATE subscriptions SET suspended=$1,updated_at=now() WHERE id=$2", !held, id)
 		case "rotate-url", "replace-credentials":
-			if !strings.HasSuffix(link, "/subscription/"+token) {
-				return errors.New("verify original public URL before rotation")
-			}
 			next := uuid.NewString()
-			_, err = tx.Exec(ctx, "UPDATE subscriptions SET subscription_token=$1,subscription_url=$2,updated_at=now() WHERE id=$3", next, strings.TrimSuffix(link, token)+next, id)
+			if strings.HasSuffix(link, "/subscription/"+token) {
+				_, err = tx.Exec(ctx, "UPDATE subscriptions SET subscription_token=$1,subscription_url=$2,updated_at=now() WHERE id=$3", next, strings.TrimSuffix(link, token)+next, id)
+			} else {
+				// Historical URLs can refer to a different, private feed. The public route
+				// has always been derived from PUBLIC_BASE_URL and subscription_token.
+				_, err = tx.Exec(ctx, "UPDATE subscriptions SET subscription_token=$1,updated_at=now() WHERE id=$2", next, id)
+			}
 			if action == "replace-credentials" && err == nil {
 				if replacing {
 					return errors.New("replacement pending")

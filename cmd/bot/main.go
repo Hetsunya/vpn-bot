@@ -12,7 +12,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"slices"
+
 	"strings"
 	"sync"
 	"syscall"
@@ -103,6 +103,21 @@ func run() error {
 	if len(cfg.PreviousPanelKey) > 0 {
 		return errors.New("unset PANEL_PREVIOUS_KEY after rotation")
 	}
+	input := json.NewDecoder(io.LimitReader(os.Stdin, 8192))
+	input.DisallowUnknownFields()
+	if *action != "" {
+		var request struct {
+			SubscriptionID, Reason string
+			Actor                  int64
+		}
+		if input.Decode(&request) != nil || input.Decode(new(any)) != io.EOF || !authorizedOwner(cfg.AdminIDs, request.Actor, request.Reason) {
+			return errors.New("expected authorized local operator request")
+		}
+		if err := repository.Administer(appCtx, pool, request.SubscriptionID, request.Actor, *action, request.Reason); err != nil {
+			return errors.New("subscription action rejected, check state and owner input")
+		}
+		return nil
+	}
 	userRepo := repository.NewUserRepo(pool)
 	serverRepo := repository.NewServerRepo(pool, cfg.PanelKey)
 	servers, err := serverRepo.GetAll(appCtx)
@@ -113,11 +128,10 @@ func run() error {
 	paymentRepo := repository.NewPaymentRepo(pool)
 	jobsStore := &repository.DeliveryStore{DB: pool}
 	subService := service.NewSubscriptionService(subRepo, jobsStore, cfg.PublicBaseURL)
-	input := json.NewDecoder(io.LimitReader(os.Stdin, 8192))
-	input.DisallowUnknownFields()
+
 	if *initController {
 		var v model.Server
-		if len(servers) != 0 || input.Decode(&v) != nil {
+		if len(servers) != 0 || input.Decode(&v) != nil || input.Decode(new(any)) != io.EOF {
 			return errors.New("expected empty controller table and valid master JSON on stdin")
 		}
 		v.IsActive = true
@@ -126,19 +140,6 @@ func run() error {
 		}
 		if err := serverRepo.Create(appCtx, &v); err != nil {
 			return errors.New("cannot store master credentials")
-		}
-		return nil
-	}
-	if *action != "" {
-		var request struct {
-			SubscriptionID, Reason string
-			Actor                  int64
-		}
-		if input.Decode(&request) != nil || !slices.Contains(cfg.AdminIDs, request.Actor) || strings.TrimSpace(request.Reason) == "" {
-			return errors.New("expected authorized local operator request")
-		}
-		if err := repository.Administer(appCtx, pool, request.SubscriptionID, request.Actor, *action, request.Reason); err != nil {
-			return errors.New("subscription action rejected, check state and owner input")
 		}
 		return nil
 	}
@@ -160,6 +161,7 @@ func run() error {
 
 	wake := make(chan struct{}, 1)
 	paymentService.Wake = wake
+	paymentService.Reviews = &repository.Settlements{DB: pool}
 	var health worker.Health
 	webhookServer := bot.NewWebhookServer(cfg.WebhookAddr, paymentService, providers, subService)
 	webhookServer.Ready = pool.Ping
@@ -174,7 +176,7 @@ func run() error {
 
 	go func() { serveErr <- webhookServer.Serve(listener) }()
 	var jobs sync.WaitGroup
-	jobs.Go(func() { paymentService.RunRecovery(appCtx, repository.Settlements{DB: pool}) })
+	jobs.Go(func() { paymentService.RunRecovery(appCtx, *paymentService.Reviews) })
 	jobs.Go(func() { health.Expire(appCtx, subService, wake) })
 	jobs.Go(func() { health.Deliver(appCtx, subService, wake) })
 	jobs.Go(func() {
@@ -216,4 +218,8 @@ func run() error {
 	jobs.Wait()
 	log.Println("shutdown complete")
 	return err
+}
+
+func authorizedOwner(admins []int64, actor int64, reason string) bool {
+	return len(admins) == 1 && admins[0] == actor && actor > 0 && strings.TrimSpace(reason) != ""
 }

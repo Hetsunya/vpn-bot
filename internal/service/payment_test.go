@@ -65,7 +65,7 @@ func (m *memoryPayments) ApplyConfirmedPayment(_ context.Context, provider, id s
 	}
 	m.applies++
 	m.p.Status = "applied"
-	return &model.PaymentApplication{PaymentID: m.p.ID, Subscription: *draft, CreateClient: true}, true, nil
+	return &model.PaymentApplication{PaymentID: m.p.ID, Subscription: *draft}, true, nil
 }
 
 type mockProvider struct {

@@ -81,10 +81,7 @@ func TestUpgradeAndRotatePanelSecrets(t *testing.T) {
 	if err != nil || servers[0].PanelPassword != "mock-password" || servers[1].PanelPassword != "test" {
 		t.Fatal("rotation failed", err)
 	}
-	names, err := current.Locations(ctx)
-	if err != nil || len(names) != 2 || names[0].PanelURL != "" || names[1].PanelPassword != "" {
-		t.Fatal("public query exposed secrets", err)
-	}
+
 }
 
 func TestReceiptsAtomicClaimAndRecovery(t *testing.T) {

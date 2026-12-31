@@ -35,7 +35,9 @@ func (s *SubscriptionService) ReconcilePending(ctx context.Context, limit int) (
 		cancel()
 		category := ""
 		var delay time.Duration
-		if e != nil {
+		if errors.Is(e, repository.ErrSuperseded) {
+			category = "superseded"
+		} else if e != nil {
 			category = "transient"
 			if errors.Is(e, panel.ErrPermanent) {
 				category = "configuration"
@@ -43,9 +45,6 @@ func (s *SubscriptionService) ReconcilePending(ctx context.Context, limit int) (
 			if j.Failures > 0 {
 				delay = time.Second * time.Duration(1<<min(10, j.Failures+2))
 				delay += time.Duration(rand.Int64N(int64(delay / 4)))
-			}
-			if errors.Is(e, repository.ErrSuperseded) {
-				delay = 0
 			}
 			slog.Warn("master delivery incomplete", "category", category, "revoking", j.Remove, "retry_seconds", int(delay.Seconds()))
 			failed = e

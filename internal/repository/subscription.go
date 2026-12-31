@@ -66,11 +66,11 @@ func (r *subRepo) GetActiveCount(c context.Context, n time.Time) (int64, error) 
 }
 
 type AccessRow struct {
-	Active, Suspended, Safe, Pending   bool
-	Until                              time.Time
-	Start                              *time.Time
-	Days                               int
-	URL, Token, Snapshot, UUID, Policy string
+	Active, Suspended, Safe, Pending bool
+	Until                            time.Time
+	Start                            *time.Time
+	Days                             int
+	Token, Snapshot, UUID, Policy    string
 }
 
 // One statement gives the entitlement and the exact snapshot the reader may serve.
@@ -83,14 +83,14 @@ func (r *subRepo) ReadAccess(ctx context.Context, user int64, token string) (*Ac
 	}
 	var a AccessRow
 	err := r.db.QueryRow(ctx, `SELECT coalesce(s.is_active AND s.status='active' AND NOT s.suspended AND s.expires_at>timezone('UTC',now()),false),
- s.suspended,s.expires_at,s.period_start,coalesce(s.tariff_days,0),coalesce(s.subscription_url,''),s.subscription_token,
+ s.suspended,s.expires_at,s.period_start,coalesce(s.tariff_days,0),s.subscription_token,
  coalesce(n.config_uri,''),s.panel_client_id,coalesce(n.catalog_id,''),
  coalesce(v.is_active AND n.panel_client_id=s.panel_client_id AND n.status IN ('pending','retry','provisioned')
  AND n.validated_at BETWEEN now()-interval '3 hours' AND now() AND n.delivered_until>now()
  AND n.delivered_revision BETWEEN 1 AND n.desired_revision AND n.revoked_at IS NULL,false),
  coalesce(n.desired_revision<>n.delivered_revision OR n.status<>'provisioned',true)
  FROM subscriptions s LEFT JOIN node_clients n ON n.subscription_id=s.id LEFT JOIN servers v ON v.id=n.server_id
- WHERE `+where+` ORDER BY s.is_active DESC,s.expires_at DESC,s.id LIMIT 1`, arg).Scan(&a.Active, &a.Suspended, &a.Until, &a.Start, &a.Days, &a.URL, &a.Token, &a.Snapshot, &a.UUID, &a.Policy, &a.Safe, &a.Pending)
+ WHERE `+where+` ORDER BY s.is_active DESC,s.expires_at DESC,s.id LIMIT 1`, arg).Scan(&a.Active, &a.Suspended, &a.Until, &a.Start, &a.Days, &a.Token, &a.Snapshot, &a.UUID, &a.Policy, &a.Safe, &a.Pending)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}

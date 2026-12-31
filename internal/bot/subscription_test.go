@@ -35,4 +35,13 @@ func TestSubscriptionFailures(t *testing.T) {
 			t.Fatal(w.Code)
 		}
 	}
+
+	for len(s.slots) < cap(s.slots) {
+		s.slots <- struct{}{}
+	}
+	w := httptest.NewRecorder()
+	s.server.Handler.ServeHTTP(w, httptest.NewRequest("GET", "/subscription/"+token, nil))
+	if w.Code != 429 {
+		t.Fatal("download limit")
+	}
 }

@@ -13,6 +13,7 @@ type Settlements struct{ DB *pgxpool.Pool }
 func (s Settlements) Due(ctx context.Context, m payment.Method) ([]string, error) {
 	rows, err := s.DB.Query(ctx, `WITH due AS (
  SELECT id FROM payments WHERE provider=$1 AND status IN ('active','expired') AND check_after<=now()
+ AND NOT EXISTS(SELECT FROM settlement_review WHERE payment_id=payments.id AND resolved_at IS NULL)
  AND (status='active' OR coalesce(expires_at,created_at AT TIME ZONE 'UTC')>now()-interval '72 hours')
  ORDER BY check_after,id LIMIT 20 FOR UPDATE SKIP LOCKED)
  UPDATE payments p SET check_after=now()+interval '2 minutes' FROM due WHERE p.id=due.id RETURNING p.invoice_id`, m.ID)
@@ -30,7 +31,7 @@ func (s Settlements) Retry(ctx context.Context, id string, failed bool) error {
 }
 func (s Settlements) Review(ctx context.Context, m payment.Method, invoice, reason string) error {
 	_, err := s.DB.Exec(ctx, `INSERT INTO settlement_review(provider,account,invoice,reason,payment_id)
- VALUES($1,$2,$3,$4,(SELECT id FROM payments WHERE provider=$1 AND invoice_id=$3)) ON CONFLICT DO NOTHING`, m.ID, m.Account, invoice, reason)
+ VALUES($1,$2,$3,$4,(SELECT id FROM payments WHERE provider=$1 AND invoice_id=$3)) ON CONFLICT(provider,account,invoice,reason) DO UPDATE SET resolved_at=NULL WHERE settlement_review.resolved_at IS NOT NULL`, m.ID, m.Account, invoice, reason)
 	return err
 }
 func (s Settlements) Cursor(ctx context.Context, m payment.Method) (int, error) {
@@ -49,4 +50,11 @@ func (s Settlements) Uncertain(ctx context.Context, m payment.Method) error {
  AND NOT EXISTS(SELECT FROM settlement_review WHERE payment_id=p.id AND reason='creation unknown')
  LIMIT 50 ON CONFLICT DO NOTHING`, m.ID)
 	return err
+}
+
+func (s Settlements) Blocked(ctx context.Context, id string) (bool, error) {
+	var blocked bool
+	err := s.DB.QueryRow(ctx, `SELECT EXISTS(SELECT FROM payments WHERE id=$1 AND lookup_failures>0 AND check_after>now())
+ OR EXISTS(SELECT FROM settlement_review WHERE payment_id=$1 AND resolved_at IS NULL)`, id).Scan(&blocked)
+	return blocked, err
 }

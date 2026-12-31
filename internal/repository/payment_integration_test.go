@@ -243,3 +243,48 @@ func TestUpgradeNativeSeven(t *testing.T) {
 		t.Fatal("pending deletion lost", err)
 	}
 }
+
+func TestUTCAndQueuePriority(t *testing.T) {
+	ctx := t.Context()
+	db, cleanup := integrationPool(t, ctx, testDSN(t), 9)
+	defer cleanup()
+	d := &DeliveryStore{DB: db}
+	base := time.Now().UTC().AddDate(0, 0, 1)
+	first := seedSubscription(t, ctx, db, 1, base)
+	second := seedSubscription(t, ctx, db, 2, base)
+	if _, err := db.Exec(ctx, `UPDATE node_clients SET next_sync_at=now()-interval '2 hours',delivered_revision=desired_revision,status='provisioned' WHERE subscription_id=$1`, first.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := Administer(ctx, db, second.ID, 1, "suspend", "test"); err != nil {
+		t.Fatal(err)
+	}
+	j, err := d.Claim(ctx, false)
+	if err != nil || j == nil || !j.Remove {
+		t.Fatal("missed priority", err)
+	}
+	if _, err := db.Exec(ctx, "UPDATE node_clients SET lease_until=now()"); err != nil {
+		t.Fatal(err)
+	}
+	j, err = d.Claim(ctx, true)
+	if err != nil || j == nil || j.UUID != first.PanelClientID {
+		t.Fatal("oldest work starved", err)
+	}
+	if _, err := db.Exec(ctx, "INSERT INTO subscriptions(user_tg_id,client_email,expires_at) VALUES (1,'duplicate',now())"); err == nil {
+		t.Fatal("duplicate current accepted")
+	}
+	pool, err := NewPostgres(ctx, testDSN(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	var zone string
+	if err := pool.QueryRow(ctx, "SHOW timezone").Scan(&zone); err != nil || zone != "UTC" {
+		t.Fatal("session zone", err)
+	}
+	start := time.Date(2026, 3, 28, 12, 0, 0, 0, time.FixedZone("local", 3600))
+	sub := model.Subscription{ExpiresAt: start}
+	sub.Renew(start, 1)
+	if sub.ExpiresAt.Location() != time.UTC || sub.ExpiresAt.Sub(start) != 24*time.Hour {
+		t.Fatal("renewal not UTC")
+	}
+}

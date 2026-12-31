@@ -83,9 +83,6 @@ func (s *SubscriptionService) Access(ctx context.Context, user int64) (Access, e
 		}
 		a.Ready = len(links)
 		a.URL = s.publicURL + "/subscription/" + row.Token
-		if strings.HasSuffix(row.URL, "/subscription/"+row.Token) && strings.HasPrefix(row.URL, "https://") {
-			a.URL = row.URL
-		}
 	}
 	return a, nil
 }

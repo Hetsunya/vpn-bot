@@ -37,6 +37,7 @@ type PaymentService struct {
 	subscriptions PaymentSubscriptionSyncer
 	providers     *payment.Registry
 	Wake          chan struct{}
+	Reviews       *repository.Settlements
 }
 
 func NewPaymentService(repo PaymentRepository, subs PaymentSubscriptionSyncer, providers *payment.Registry) *PaymentService {
@@ -116,20 +117,31 @@ func (s *PaymentService) CheckPayment(ctx context.Context, user int64, ref strin
 	if p.UserTgID != user {
 		return PaymentResult{}, repository.ErrNotFound
 	}
-	return s.verify(ctx, p)
+	return s.verifyOrReview(ctx, p)
 }
 
 // Called only after the provider's HTTP adapter authenticates the webhook.
 func (s *PaymentService) ProcessWebhook(ctx context.Context, provider, invoice string) error {
 	p, err := s.payments.GetByProviderInvoiceID(ctx, provider, invoice)
+	if errors.Is(err, repository.ErrNotFound) && s.Reviews != nil && s.providers.Get(provider) != nil {
+		return s.Reviews.Review(ctx, s.providers.Get(provider).Method(), invoice, "unmatched settlement")
+	}
 	if err != nil {
 		return err
 	}
-	result, err := s.verify(ctx, p)
+	result, err := s.verifyOrReview(ctx, p)
 	if err == nil && result.Status != model.Confirmed {
 		return errors.New("payment not confirmed")
 	}
 	return err
+}
+
+func (s *PaymentService) verifyOrReview(ctx context.Context, p *model.Payment) (PaymentResult, error) {
+	result, err := s.verify(ctx, p)
+	if errors.Is(err, errMismatch) && s.Reviews != nil {
+		err = errors.Join(err, s.Reviews.Review(ctx, s.providers.Get(p.Provider).Method(), p.InvoiceID, "invoice or terms mismatch"))
+	}
+	return result, err
 }
 
 var errMismatch = errors.New("provider settlement requires review")

@@ -9,7 +9,7 @@ import (
 	"vpn-bot/internal/repository"
 )
 
-// Both the checkout fast path and recovery use the same atomic claim.
+// Only the outbox worker sends committed receipts.
 type Receipts struct {
 	Store    repository.ReceiptStore
 	Payments repository.PaymentRepo

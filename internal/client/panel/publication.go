@@ -23,7 +23,7 @@ func publicHost(h string) bool {
 	if ip := net.ParseIP(h); ip != nil {
 		return ip.IsGlobalUnicast() && !ip.IsPrivate()
 	}
-	if len(h) > 253 || !strings.Contains(h, ".") || strings.HasSuffix(h, ".localhost") {
+	if strings.Trim(h, "0123456789.") == "" || strings.HasSuffix(h, ".local") || len(h) > 253 || !strings.Contains(h, ".") || strings.HasSuffix(h, ".localhost") {
 		return false
 	}
 	for _, l := range strings.Split(h, ".") {
@@ -41,7 +41,7 @@ func ParsePublication(raw string) (Publication, error) {
 		id, e := strconv.Atoi(k)
 		h, port, err := net.SplitHostPort(v)
 		n, bad := strconv.Atoi(port)
-		if !ok || e != nil || id <= 0 || p[id].Host != "" || err != nil || !publicHost(h) || bad != nil || n < 1 || n > 65535 || strconv.Itoa(n) != port {
+		if !ok || e != nil || id <= 0 || strconv.Itoa(id) != k || p[id].Host != "" || err != nil || !publicHost(h) || bad != nil || n < 1 || n > 65535 || strconv.Itoa(n) != port {
 			return nil, invalid
 		}
 		for _, prior := range p {

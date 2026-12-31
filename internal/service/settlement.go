@@ -29,6 +29,12 @@ func (s *PaymentService) Recover(ctx context.Context, store repository.Settlemen
 		if e != nil {
 			return e
 		}
+		if paid {
+			blocked, err := store.Blocked(ctx, p.ID)
+			if err != nil || blocked {
+				return err
+			}
+		}
 		if p.Account != m.Account {
 			return store.Review(ctx, m, id, "verify account provenance")
 		}

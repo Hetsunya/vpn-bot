@@ -80,7 +80,7 @@ func (d *DeliveryStore) Finish(ctx context.Context, j *Job, category, uri, polic
 		if err != nil {
 			return err
 		}
-		if !owned || !current {
+		if !owned || !current || category == "superseded" {
 			_, err = tx.Exec(ctx, `UPDATE node_clients SET next_sync_at=now(),pending_since=coalesce(pending_since,now()),
  lease_owner=CASE WHEN $2 THEN NULL ELSE lease_owner END,lease_until=CASE WHEN $2 THEN NULL ELSE lease_until END WHERE id=$1`, j.ID, owned)
 			return err

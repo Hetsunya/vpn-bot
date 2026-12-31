@@ -124,4 +124,11 @@ func TestSettlementRecovery(t *testing.T) {
 	run()
 	count("SELECT count(*) FROM settlement_review WHERE reason='invoice or terms mismatch'", 1)
 	count("SELECT count(*) FROM settlement_evidence", 3)
+	if _, _, err := repo.ApplyConfirmedPayment(ctx, "first", "4", 120, time.Now(), nil); err == nil {
+		t.Fatal("unreviewed grant")
+	}
+	f.method.Account = "another"
+	if err := newService().ProcessWebhook(ctx, "first", "1"); err == nil {
+		t.Fatal("second account replay")
+	}
 }

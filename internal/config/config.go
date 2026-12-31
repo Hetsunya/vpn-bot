@@ -113,7 +113,7 @@ func parse(values map[string]string, lookup func(string) (string, bool)) (*Confi
 	if err != nil {
 		return nil, err
 	}
-	appID, _ := strconv.ParseInt(get("CRYPTO_APP_ID"), 10, 64)
+	appID, appErr := strconv.ParseInt(get("CRYPTO_APP_ID"), 10, 64)
 	adminIDs, err := parseAdminIDs(get("ADMIN_IDS"))
 	if err != nil {
 		return nil, errors.New("invalid ADMIN_IDS")
@@ -122,6 +122,9 @@ func parse(values map[string]string, lookup func(string) (string, bool)) (*Confi
 	enabled, err := strconv.ParseBool(defaulted("CRYPTO_ENABLED", "true"))
 	if err != nil {
 		return nil, errors.New("invalid CRYPTO_ENABLED")
+	}
+	if enabled && appErr != nil {
+		return nil, errors.New("invalid CRYPTO_APP_ID")
 	}
 	config := Config{
 		CryptoEnabled:    enabled,

@@ -24,10 +24,11 @@ import (
 
 type fakeMaster struct {
 	sync.Mutex
-	client                 map[string]any
-	ids                    []int
-	pause, resume          chan struct{}
-	lose, offline, partial bool
+	client                        map[string]any
+	ids                           []int
+	pause, resume                 chan struct{}
+	lose, offline, partial, extra bool
+	updatePause, updateResume     chan struct{}
 }
 
 func realityKey(id int) string {
@@ -46,7 +47,11 @@ func (m *fakeMaster) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		obj = "a"
 	case path == "inbounds/list":
 		var rows []any
-		for _, i := range []int{1, 2} {
+		n := 2
+		if m.extra {
+			n++
+		}
+		for i := 1; i <= n; i++ {
 			if m.partial && i == 2 {
 				continue
 			}
@@ -75,8 +80,21 @@ func (m *fakeMaster) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	case strings.HasPrefix(path, "clients/update/"):
+		if m.updatePause != nil {
+			close(m.updatePause)
+			m.updatePause = nil
+			select {
+			case <-m.updateResume:
+			case <-r.Context().Done():
+				return
+			}
+		}
 		m.client = nil
 		_ = json.NewDecoder(r.Body).Decode(&m.client)
+	case strings.HasSuffix(path, "/attach"):
+		var req struct{ InboundIDs []int }
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		m.ids = append(m.ids, req.InboundIDs...)
 	case strings.HasPrefix(path, "clients/del/"):
 		if m.pause != nil {
 			close(m.pause)
@@ -197,7 +215,21 @@ func TestNativeLifecycle(t *testing.T) {
 			if !valid {
 				t.Fatal("late delete won")
 			}
+			updatePause, updateResume := make(chan struct{}), make(chan struct{})
+			m.Lock()
+			m.updatePause, m.updateResume = updatePause, updateResume
+			m.Unlock()
+			renewed = renew()
+			go func() { _, e := s.ReconcilePending(ctx, 1); done <- e }()
+			select {
+			case <-updatePause:
+			case <-time.After(5 * time.Second):
+				close(updateResume)
+				t.Fatal("missing update")
+			}
 			action("suspend")
+			close(updateResume)
+			check(<-done)
 			access(repository.ErrNotFound)
 			next := renew()
 			if next.ExpiresAt.Unix() != renewed.ExpiresAt.AddDate(0, 0, 30).Unix() {
@@ -253,6 +285,17 @@ func TestNativeLifecycle(t *testing.T) {
 			pass(true)
 			access(nil)
 			m.Lock()
+			m.extra = true
+			m.Unlock()
+			check(s.EnableMaster([]model.Server{{ID: 1, PanelURL: h.URL, PanelUsername: "fixture", PanelPassword: "test", IsActive: true, InboundIDs: ids}}, h.URL+"/feed", mode, policy+",3=host3.example:443"))
+			s.master.api = panel.NewClientWithHTTPClient(h.URL, "", "", h.Client())
+			check(s.SchedulePolicy(ctx))
+			access(ErrUnavailable)
+			pass(true)
+			if links, err := s.UnifiedConfigurations(ctx, token); err != nil || len(links) != len(ids)+2 {
+				t.Fatal("new approval not propagated", err)
+			}
+			m.Lock()
 			m.partial = true
 			m.Unlock()
 			s.master.refreshed = time.Time{}
@@ -261,7 +304,7 @@ func TestNativeLifecycle(t *testing.T) {
 			access(ErrUnavailable)
 			m.Lock()
 			defer m.Unlock()
-			if len(m.ids) != len(ids)+1 || m.client == nil {
+			if len(m.ids) != len(ids)+2 || m.client == nil {
 				t.Fatal("partial catalog removed binding")
 			}
 		})

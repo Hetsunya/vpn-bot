@@ -78,13 +78,8 @@ type PaymentConfirmation struct {
 // PaymentApplication is the durable boundary between a confirmed payment and
 // eventual access provisioning. A payment has at most one application.
 type PaymentApplication struct {
-	PaymentID        string
-	InvoiceMessageID int
-	Subscription     Subscription
-	CreateClient     bool
-	SyncStatus       string
-	SyncAttempts     int
-	LastSyncError    string
+	PaymentID    string
+	Subscription Subscription
 }
 
 func (s *Subscription) Renew(now time.Time, days int) {

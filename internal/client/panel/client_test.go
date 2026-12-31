@@ -217,10 +217,13 @@ func TestUpdateAndInboundContract(t *testing.T) {
 	if err = p.UpdateClientContext(t.Context(), "u", info, 42, 128); err != nil {
 		t.Fatal(err)
 	}
-	if err = p.SyncClientInboundsContext(t.Context(), "u", info.InboundIDs, []int{2, 3}); err != nil {
+	if err = p.SyncClientInboundsContext(t.Context(), "u", info.InboundIDs, []int{2, 3}); err == nil {
+		t.Fatal("contraction allowed")
+	}
+	if err = p.SyncClientInboundsContext(t.Context(), "u", info.InboundIDs, []int{1, 2, 3}); err != nil {
 		t.Fatal(err)
 	}
-	if len(paths) != 2 || !strings.HasSuffix(paths[0], "/attach") || !strings.HasSuffix(paths[1], "/detach") {
+	if len(paths) != 1 || !strings.HasSuffix(paths[0], "/attach") {
 		t.Fatal(paths)
 	}
 }

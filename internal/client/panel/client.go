@@ -238,23 +238,24 @@ func (c *Client) UpdateClientContext(ctx context.Context, email string, info *Cl
 	return c.request(ctx, "update client", "clients/update/"+url.PathEscape(email), fields, nil)
 }
 func (c *Client) SyncClientInboundsContext(ctx context.Context, email string, current, target []int) error {
-	for _, change := range []struct {
-		action      string
-		from, minus []int
-	}{{"attach", target, current}, {"detach", current, target}} {
-		var ids []int
-		for _, id := range change.from {
-			if !slices.Contains(change.minus, id) {
-				ids = append(ids, id)
-			}
-		}
-		if len(ids) > 0 {
-			if err := c.request(ctx, change.action, "clients/"+url.PathEscape(email)+"/"+change.action, map[string]any{"inboundIds": ids}, nil); err != nil {
-				return err
-			}
+	if len(target) == 0 {
+		return ErrPermanent
+	}
+	for _, id := range current {
+		if !slices.Contains(target, id) {
+			return ErrPermanent
 		}
 	}
-	return nil
+	var add []int
+	for _, id := range target {
+		if !slices.Contains(current, id) {
+			add = append(add, id)
+		}
+	}
+	if len(add) == 0 {
+		return nil
+	}
+	return c.request(ctx, "attach", "clients/"+url.PathEscape(email)+"/attach", map[string]any{"inboundIds": add}, nil)
 }
 func (c *Client) DeleteClientContext(ctx context.Context, email string) error {
 	return c.request(ctx, "delete client", "clients/del/"+url.PathEscape(email), nil, nil)

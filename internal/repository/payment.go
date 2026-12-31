@@ -141,16 +141,15 @@ func (r *paymentRepo) ApplyConfirmedPayment(ctx context.Context, provider string
 	var paymentID string
 	var userID int64
 	var status string
-	// Navigation may have detached the invoice while provider lookup was in flight.
-	var messageID int
-	err = tx.QueryRow(ctx, `SELECT id, user_tg_id, status, COALESCE(invoice_message_id,0) FROM payments WHERE provider=$1 AND invoice_id=$2 FOR UPDATE`, provider, invoiceID).Scan(&paymentID, &userID, &status, &messageID)
+
+	err = tx.QueryRow(ctx, `SELECT id, user_tg_id, status FROM payments WHERE provider=$1 AND invoice_id=$2 FOR UPDATE`, provider, invoiceID).Scan(&paymentID, &userID, &status)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, false, ErrNotFound
 	}
 	if err != nil {
 		return nil, false, fmt.Errorf("lock payment: %w", err)
 	}
-	app, err := scanApplication(ctx, tx, `SELECT pa.payment_id, s.`+subscriptionRead+`, pa.create_client, pa.sync_status, pa.sync_attempts, COALESCE(pa.last_sync_error, '') FROM payment_applications pa JOIN subscriptions s ON s.id=pa.subscription_id WHERE pa.payment_id=$1`, paymentID)
+	app, err := scanApplication(ctx, tx, `SELECT pa.payment_id, s.`+subscriptionRead+` FROM payment_applications pa JOIN subscriptions s ON s.id=pa.subscription_id WHERE pa.payment_id=$1`, paymentID)
 	if err == nil {
 		if err := tx.Commit(ctx); err != nil {
 			return nil, false, fmt.Errorf("commit existing application: %w", err)
@@ -164,6 +163,13 @@ func (r *paymentRepo) ApplyConfirmedPayment(ctx context.Context, provider string
 		return nil, false, fmt.Errorf("payment %s is %q without application", paymentID, status)
 	}
 
+	var held bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM settlement_review WHERE payment_id=$1 AND resolved_at IS NULL)`, paymentID).Scan(&held); err != nil {
+		return nil, false, err
+	}
+	if held {
+		return nil, false, errors.New("settlement held for review")
+	}
 	// Distinct invoices for a new user must also serialize before selecting a subscription.
 	if _, err = tx.Exec(ctx, "SELECT tg_id FROM users WHERE tg_id=$1 FOR UPDATE", userID); err != nil {
 		return nil, false, err
@@ -208,7 +214,7 @@ func (r *paymentRepo) ApplyConfirmedPayment(ctx context.Context, provider string
 	if err = tx.Commit(ctx); err != nil {
 		return nil, false, fmt.Errorf("commit payment application: %w", err)
 	}
-	return &model.PaymentApplication{PaymentID: paymentID, InvoiceMessageID: messageID, Subscription: *sub, CreateClient: createClient, SyncStatus: "pending"}, true, nil
+	return &model.PaymentApplication{PaymentID: paymentID, Subscription: *sub}, true, nil
 }
 
 type rowQuerier interface {
@@ -228,7 +234,7 @@ func scanSubscription(ctx context.Context, q rowQuerier, query string, args ...a
 }
 func scanApplication(ctx context.Context, q rowQuerier, query string, args ...any) (*model.PaymentApplication, error) {
 	a := &model.PaymentApplication{}
-	err := q.QueryRow(ctx, query, args...).Scan(&a.PaymentID, &a.Subscription.ID, &a.Subscription.UserTgID, &a.Subscription.ServerID, &a.Subscription.ClientEmail, &a.Subscription.PanelClientID, &a.Subscription.SubID, &a.Subscription.SubscriptionURL, &a.Subscription.ExpiresAt, &a.Subscription.IsActive, &a.Subscription.SubscriptionToken, &a.Subscription.Status, &a.CreateClient, &a.SyncStatus, &a.SyncAttempts, &a.LastSyncError)
+	err := q.QueryRow(ctx, query, args...).Scan(&a.PaymentID, &a.Subscription.ID, &a.Subscription.UserTgID, &a.Subscription.ServerID, &a.Subscription.ClientEmail, &a.Subscription.PanelClientID, &a.Subscription.SubID, &a.Subscription.SubscriptionURL, &a.Subscription.ExpiresAt, &a.Subscription.IsActive, &a.Subscription.SubscriptionToken, &a.Subscription.Status)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
