@@ -58,10 +58,10 @@ func NewWebhookServer(port string, payService *service.PaymentService, providers
 	mux.HandleFunc("GET /livez", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
 	mux.HandleFunc("GET /workersz", func(w http.ResponseWriter, _ *http.Request) {
 		if ws.Fresh == nil || !ws.Fresh() {
-			http.Error(w, "worker stale", 503)
+			http.Error(w, "worker stale", http.StatusServiceUnavailable)
 			return
 		}
-		w.WriteHeader(204)
+		w.WriteHeader(http.StatusNoContent)
 	})
 	ws.server = &http.Server{Addr: ws.addr, Handler: mux, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 150 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 << 10}
 	return ws
@@ -101,7 +101,7 @@ func (ws *WebhookServer) handleSubscription(w http.ResponseWriter, r *http.Reque
 	}
 	if err != nil || len(configs) == 0 {
 		w.Header().Set("Retry-After", "30")
-		http.Error(w, "temporarily unavailable", 503)
+		http.Error(w, "temporarily unavailable", http.StatusServiceUnavailable)
 		return
 	}
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
@@ -130,7 +130,7 @@ func (ws *WebhookServer) webhook(provider string, v payment.WebhookVerifier) htt
 		case ws.hooks <- struct{}{}:
 			defer func() { <-ws.hooks }()
 		default:
-			http.Error(w, "busy", 503)
+			http.Error(w, "busy", http.StatusServiceUnavailable)
 			return
 		}
 		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))

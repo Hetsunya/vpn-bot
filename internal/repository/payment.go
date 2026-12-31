@@ -30,19 +30,19 @@ type paymentRepo struct{ db *pgxpool.Pool }
 func NewPaymentRepo(db *pgxpool.Pool) PaymentRepo { return &paymentRepo{db: db} }
 
 const paymentFields = `id,provider,user_tg_id,invoice_id,amount,asset,status,created_at,paid_at,
- COALESCE(duration_days,0),COALESCE(pay_url,''),expires_at,COALESCE(invoice_message_id,0)`
+ COALESCE(duration_days,0),COALESCE(pay_url,''),expires_at,COALESCE(invoice_message_id,0),provider_account,order_version`
 
 func insertPayment(ctx context.Context, db rowQuerier, p *model.Payment) error {
 	var id string
-	return db.QueryRow(ctx, `INSERT INTO payments(id,provider,user_tg_id,invoice_id,amount,asset,status,created_at,paid_at,duration_days,pay_url,expires_at)
- VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,NULLIF($10,0),$11,$12) RETURNING id`, p.ID, p.Provider, p.UserTgID, p.InvoiceID, p.Amount, p.Asset, p.Status, p.CreatedAt, p.PaidAt, p.DurationDays, p.PayURL, p.ExpiresAt).Scan(&id)
+	return db.QueryRow(ctx, `INSERT INTO payments(id,provider,user_tg_id,invoice_id,amount,asset,status,created_at,paid_at,duration_days,pay_url,expires_at,provider_account,order_version)
+ VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,NULLIF($10,0),$11,$12,$13,$14) RETURNING id`, p.ID, p.Provider, p.UserTgID, p.InvoiceID, p.Amount, p.Asset, p.Status, p.CreatedAt, p.PaidAt, p.DurationDays, p.PayURL, p.ExpiresAt, p.Account, p.OrderVersion).Scan(&id)
 }
 func (r *paymentRepo) Create(ctx context.Context, p *model.Payment) error {
 	return insertPayment(ctx, r.db, p)
 }
 func readPayment(row pgx.Row) (*model.Payment, error) {
 	p := &model.Payment{}
-	err := row.Scan(&p.ID, &p.Provider, &p.UserTgID, &p.InvoiceID, &p.Amount, &p.Asset, &p.Status, &p.CreatedAt, &p.PaidAt, &p.DurationDays, &p.PayURL, &p.ExpiresAt, &p.MessageID)
+	err := row.Scan(&p.ID, &p.Provider, &p.UserTgID, &p.InvoiceID, &p.Amount, &p.Asset, &p.Status, &p.CreatedAt, &p.PaidAt, &p.DurationDays, &p.PayURL, &p.ExpiresAt, &p.MessageID, &p.Account, &p.OrderVersion)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -67,32 +67,58 @@ func (r *paymentRepo) GetByProviderInvoiceID(ctx context.Context, provider, id s
 	return readPayment(r.db.QueryRow(ctx, "SELECT "+paymentFields+" FROM payments WHERE provider=$1 AND invoice_id=$2", provider, id))
 }
 
-// Serialize checkout per buyer across bot replicas. Only the bounded provider
-// create call runs under this advisory lock, never subscription provisioning.
+// Commit a reservation before crossing the provider boundary. Concurrent buyers
+// of the same term wait briefly for the winner, never repeat an uncertain POST.
 func (r *paymentRepo) Checkout(ctx context.Context, p *model.Payment, create func() error) (*model.Payment, error) {
-	var result *model.Payment
-	err := pgx.BeginFunc(ctx, r.db, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(7641,hashtext($1))", fmt.Sprint(p.UserTgID)); err != nil {
-			return err
+	for {
+		var existing *model.Payment
+		err := pgx.BeginFunc(ctx, r.db, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(7641,hashtext($1))", fmt.Sprint(p.UserTgID)); err != nil {
+				return err
+			}
+			var err error
+			existing, err = readPayment(tx.QueryRow(ctx, `SELECT `+paymentFields+` FROM payments
+ WHERE user_tg_id=$1 AND provider=$2 AND duration_days=$3 AND amount=$4 AND asset=$5 AND provider_account=$6
+ AND (status IN ('creating','uncertain') OR
+ (status='active' AND pay_url<>'' AND created_at>timezone('UTC',now())-interval '2 minutes' AND (expires_at IS NULL OR expires_at>now())))
+ ORDER BY status='active',created_at DESC LIMIT 1`, p.UserTgID, p.Provider, p.DurationDays, p.Amount, p.Asset, p.Account))
+			if !errors.Is(err, ErrNotFound) {
+				return err
+			}
+			reservation := *p
+			reservation.InvoiceID = "order:" + p.ID
+			reservation.Status = "creating"
+			return insertPayment(ctx, tx, &reservation)
+		})
+		if err != nil {
+			return nil, err
 		}
-		existing, err := readPayment(tx.QueryRow(ctx, `SELECT `+paymentFields+` FROM payments
- WHERE user_tg_id=$1 AND provider=$2 AND duration_days=$3 AND amount=$4 AND asset=$5
- AND status='active' AND pay_url<>'' AND created_at>timezone('utc',now())-interval '2 minutes'
- AND (expires_at IS NULL OR expires_at>now()) ORDER BY created_at DESC LIMIT 1`, p.UserTgID, p.Provider, p.DurationDays, p.Amount, p.Asset))
-		if err == nil {
-			result = existing
-			return nil
+		if existing == nil {
+			break
 		}
-		if !errors.Is(err, ErrNotFound) {
-			return err
+		if existing.Status == "active" {
+			return existing, nil
 		}
-		if err := create(); err != nil {
-			return err
+		if existing.Status != "creating" || time.Since(existing.CreatedAt) > 20*time.Second {
+			return nil, errors.New("previous invoice creation requires review")
 		}
-		result = p
-		return insertPayment(ctx, tx, p)
-	})
-	return result, err
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+	if err := create(); err != nil {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+		defer cancel()
+		_, e := r.db.Exec(cleanup, "UPDATE payments SET status='uncertain' WHERE id=$1 AND status='creating'", p.ID)
+		return nil, errors.Join(err, e)
+	}
+	tag, err := r.db.Exec(ctx, `UPDATE payments SET status='active',invoice_id=$2,pay_url=$3,expires_at=$4 WHERE id=$1 AND status='creating'`, p.ID, p.InvoiceID, p.PayURL, p.ExpiresAt)
+	if err != nil || tag.RowsAffected() != 1 {
+		return nil, errors.New("invoice binding requires review")
+	}
+	return p, nil
 }
 func (r *paymentRepo) SetInvoiceMessage(ctx context.Context, id string, user int64, message int) error {
 	_, err := r.db.Exec(ctx, "UPDATE payments SET invoice_message_id=$3 WHERE id=$1 AND user_tg_id=$2 AND status='active'", id, user, message)
@@ -134,7 +160,7 @@ func (r *paymentRepo) ApplyConfirmedPayment(ctx context.Context, provider string
 	if !errors.Is(err, ErrNotFound) {
 		return nil, false, err
 	}
-	if status != "active" {
+	if status != "active" && status != "expired" {
 		return nil, false, fmt.Errorf("payment %s is %q without application", paymentID, status)
 	}
 
@@ -170,6 +196,11 @@ func (r *paymentRepo) ApplyConfirmedPayment(ctx context.Context, provider string
 	}
 	if _, err = tx.Exec(ctx, `INSERT INTO payment_applications(payment_id,subscription_id,create_client) VALUES($1,$2,$3)`, paymentID, sub.ID, createClient); err != nil {
 		return nil, false, fmt.Errorf("record payment application: %w", err)
+	}
+	tag, err := tx.Exec(ctx, `INSERT INTO settlement_evidence(payment_id,provider,account,invoice,user_tg_id,amount,asset,term_days,paid_through,order_version)
+ SELECT id,provider,provider_account,invoice_id,user_tg_id,amount,asset,$2,$3,order_version FROM payments WHERE id=$1 AND (duration_days IS NULL OR duration_days=$2)`, paymentID, days, sub.ExpiresAt)
+	if err != nil || tag.RowsAffected() != 1 {
+		return nil, false, errors.New("cannot record verified order terms")
 	}
 	if _, err = tx.Exec(ctx, "INSERT INTO payment_receipts(payment_id) VALUES($1)", paymentID); err != nil {
 		return nil, false, fmt.Errorf("enqueue receipt: %w", err)

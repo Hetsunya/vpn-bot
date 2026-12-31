@@ -150,7 +150,7 @@ func run() error {
 	}
 	var enabled []payment.PaymentProvider
 	if cfg.CryptoEnabled {
-		enabled = append(enabled, crypto.NewClient(cfg.CryptoAPIURL, cfg.CryptoAPIToken))
+		enabled = append(enabled, crypto.NewAccountClient(cfg.CryptoAPIURL, cfg.CryptoAPIToken, cfg.CryptoAppID))
 	}
 	providers, err := payment.NewRegistry(enabled...)
 	if err != nil {
@@ -174,6 +174,7 @@ func run() error {
 
 	go func() { serveErr <- webhookServer.Serve(listener) }()
 	var jobs sync.WaitGroup
+	jobs.Go(func() { paymentService.RunRecovery(appCtx, repository.Settlements{DB: pool}) })
 	jobs.Go(func() { health.Expire(appCtx, subService, wake) })
 	jobs.Go(func() { health.Deliver(appCtx, subService, wake) })
 	jobs.Go(func() {

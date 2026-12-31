@@ -201,6 +201,7 @@ func TestMultipleMethodsAndLegacyOwner(t *testing.T) {
 	if len(s.Methods()) != 2 {
 		t.Fatal("missing methods")
 	}
+	repo.p.OrderVersion = 0
 	repo.p.DurationDays = 0
 	provider.confirmation.LegacyUser = 99
 	provider.confirmation.LegacyDays = 30

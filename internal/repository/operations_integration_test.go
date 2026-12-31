@@ -89,7 +89,7 @@ func TestUpgradeAndRotatePanelSecrets(t *testing.T) {
 
 func TestReceiptsAtomicClaimAndRecovery(t *testing.T) {
 	ctx := t.Context()
-	db, cleanup := integrationPool(t, ctx, testDSN(t), 8)
+	db, cleanup := integrationPool(t, ctx, testDSN(t), 9)
 	defer cleanup()
 	repo := NewPaymentRepo(db)
 	now := time.Now().UTC().Truncate(time.Microsecond)
@@ -155,7 +155,7 @@ func TestReceiptsAtomicClaimAndRecovery(t *testing.T) {
 }
 func TestExpirationBatchContinuesAfterRowFailure(t *testing.T) {
 	ctx := t.Context()
-	db, cleanup := integrationPool(t, ctx, testDSN(t), 8)
+	db, cleanup := integrationPool(t, ctx, testDSN(t), 9)
 	defer cleanup()
 	now := time.Now().UTC()
 	first := seedSubscription(t, ctx, db, 1, now.Add(-3*time.Hour))

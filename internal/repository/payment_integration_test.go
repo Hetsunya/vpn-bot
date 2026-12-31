@@ -25,10 +25,10 @@ func TestPaymentApplicationPostgres(t *testing.T) {
 		t.Skip("set TEST_POSTGRES_DSN to run PostgreSQL integration tests")
 	}
 	ctx := context.Background()
-	t.Run("fresh schema applies every migration", func(t *testing.T) { _, cleanup := integrationPool(t, ctx, dsn, 8); cleanup() })
+	t.Run("fresh schema applies every migration", func(t *testing.T) { _, cleanup := integrationPool(t, ctx, dsn, 9); cleanup() })
 	t.Run("upgrade from migration 2", func(t *testing.T) { _, cleanup := integrationPool(t, ctx, dsn, 2); cleanup() })
 	t.Run("application semantics", func(t *testing.T) {
-		pool, cleanup := integrationPool(t, ctx, dsn, 8)
+		pool, cleanup := integrationPool(t, ctx, dsn, 9)
 		defer cleanup()
 		repo := NewPaymentRepo(pool)
 		base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -51,7 +51,7 @@ func TestPaymentApplicationPostgres(t *testing.T) {
 		}
 	})
 	t.Run("concurrent handlers apply once", func(t *testing.T) {
-		pool, cleanup := integrationPool(t, ctx, dsn, 8)
+		pool, cleanup := integrationPool(t, ctx, dsn, 9)
 		defer cleanup()
 		repo := NewPaymentRepo(pool)
 		base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -79,7 +79,7 @@ func TestPaymentApplicationPostgres(t *testing.T) {
 		}
 	})
 	t.Run("different payments preserve remaining time", func(t *testing.T) {
-		pool, cleanup := integrationPool(t, ctx, dsn, 8)
+		pool, cleanup := integrationPool(t, ctx, dsn, 9)
 		defer cleanup()
 		repo := NewPaymentRepo(pool)
 		base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -96,7 +96,7 @@ func TestPaymentApplicationPostgres(t *testing.T) {
 		}
 	})
 	t.Run("rollback and retryable sync", func(t *testing.T) {
-		pool, cleanup := integrationPool(t, ctx, dsn, 8)
+		pool, cleanup := integrationPool(t, ctx, dsn, 9)
 		defer cleanup()
 		repo := NewPaymentRepo(pool)
 		base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -204,4 +204,42 @@ func mustSubscription(t *testing.T, ctx context.Context, p *pgxpool.Pool, id str
 		t.Fatal(err)
 	}
 	return s
+}
+
+func TestUpgradeNativeSeven(t *testing.T) {
+	ctx := t.Context()
+	db, cleanup := integrationPool(t, ctx, testDSN(t), 7)
+	defer cleanup()
+	exec := func(q string) {
+		t.Helper()
+		if _, err := db.Exec(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`INSERT INTO users(tg_id) VALUES(1),(2);
+ INSERT INTO servers(name,panel_url,api_secret) VALUES('controller','https://fixture','hidden');
+ INSERT INTO subscriptions(user_tg_id,client_email,expires_at,is_active,status)
+ SELECT tg_id,'business'||tg_id,'2028-03-26 01:00:00',tg_id=1,CASE WHEN tg_id=1 THEN 'active' ELSE 'expired' END FROM users;
+ UPDATE subscriptions SET subscription_url='https://example.org/subscription/'||subscription_token;
+ INSERT INTO node_clients(subscription_id,server_id,client_email,panel_client_id,status)
+ SELECT id,1,'real'||user_tg_id,panel_client_id,CASE WHEN is_active THEN 'provisioned' ELSE 'revoking' END FROM subscriptions;
+ INSERT INTO payments(user_tg_id,provider,invoice_id,amount,asset,status) VALUES(1,'cryptobot','123',1,'USDT','applied');
+ INSERT INTO payment_applications(payment_id,subscription_id) SELECT payments.id,subscriptions.id FROM payments JOIN subscriptions USING(user_tg_id);
+ CREATE TEMP TABLE before_upgrade AS SELECT subscription_token,subscription_url,expires_at,s.panel_client_id,n.client_email,n.status FROM subscriptions s JOIN node_clients n ON s.id=n.subscription_id`)
+	for _, file := range []string{"00008_native_delivery.up.sql", "00009_settlement.up.sql"} {
+		b, err := os.ReadFile("../../migrations/" + file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		exec(string(b))
+	}
+	var ok bool
+	if err := db.QueryRow(ctx, `SELECT NOT EXISTS(TABLE before_upgrade EXCEPT SELECT subscription_token,subscription_url,expires_at,s.panel_client_id,n.client_email,n.status FROM subscriptions s JOIN node_clients n ON s.id=n.subscription_id WHERE period_start IS NULL AND validated_at IS NULL)
+ AND (SELECT count(*) FROM payment_applications)=1`).Scan(&ok); err != nil || !ok {
+		t.Fatal("upgrade changed identities", err)
+	}
+	j, err := (&DeliveryStore{DB: db}).Claim(ctx, false)
+	if err != nil || j == nil || !j.Remove || j.Email != "real2" {
+		t.Fatal("pending deletion lost", err)
+	}
 }

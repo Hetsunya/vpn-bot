@@ -39,6 +39,8 @@ type Subscription struct {
 }
 
 type Payment struct {
+	Account      string
+	OrderVersion int
 	ID           string          `db:"id"`
 	Provider     string          `db:"provider"`
 	UserTgID     int64           `db:"user_tg_id"`

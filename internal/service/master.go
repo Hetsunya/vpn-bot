@@ -41,7 +41,8 @@ func (s *SubscriptionService) EnableMaster(servers []model.Server, feed, mode, r
 	if err != nil || other != nil || !valid(a) || !valid(b) || strings.Trim(b.Path, "/") == "" || !strings.EqualFold(a.Hostname(), b.Hostname()) || v.PanelUsername == "" || v.PanelPassword == "" {
 		return errors.New("configure encrypted master login and matching private HTTPS MASTER_SUB_URL prefix")
 	}
-	if !(mode == "combined" && len(v.InboundIDs) > 0 || mode == "remote-only" && len(v.InboundIDs) == 0) {
+	validTopology := mode == "combined" && len(v.InboundIDs) > 0 || mode == "remote-only" && len(v.InboundIDs) == 0
+	if !validTopology {
 		return errors.New("MASTER_TOPOLOGY and controller local IDs disagree")
 	}
 	p, err := panel.ParsePublication(raw)

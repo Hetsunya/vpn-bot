@@ -13,3 +13,7 @@ F03/F08/F13/F14/F16. Removed fallback provisioning, first-inbound generation, in
 ## Increment 2
 
 F03/F04/F06–09/F11/F13–18 application work. Migration 8, operator commands, one leased revisioned job, validated downloads, independent workers and Telegram startup, UTC and period tracking. Local `go test -tags integration ./...` passed on isolated PostgreSQL 17 with synthetic TLS panel tests for both policies, uncertain create, delayed delete versus renewal, expired lease, rotation, replacement, suspension, transient feed and contraction. The lease test caught and fixed a nullable comparison for late finishers. Pending settlement recovery, populated v7 upgrade, additional failure coverage, full CI and documentation. No live verification.
+
+## Increment 3
+
+F05/F12 and migration compatibility. Reservation commits before create, account-bound order references, verified Crypto Pay app identity, overlapping paid history, pending and recently expired sweep, review queue and append-only application evidence. TestSettlementRecovery, TestInvoiceReturnAndLookup and TestUpgradeNativeSeven passed locally, including repeat sweep, two purchases, missing create response, stale closed order, unbound invoice, retry and populated v7 carry-over. Unit tests, vet, module tidy/verify, lint and Compose config passed. Local Docker engine unavailable. Full race, vulnerability and CI checks pending. Historical open orders need verified account attribution before reconciliation. No real payment requests.

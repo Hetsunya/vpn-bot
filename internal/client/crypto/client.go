@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/shopspring/decimal"
@@ -24,13 +25,15 @@ import (
 )
 
 type Client struct {
+	appID      int64
+	verified   atomic.Bool
 	baseURL    string
 	apiToken   string
 	httpClient *http.Client
 }
 
 func (c *Client) Method() payment.Method {
-	return payment.Method{ID: "cryptobot", Name: "Crypto Bot", Currency: "USDT", ReturnButton: true, Instructions: "Оплатите счёт в Crypto Bot. Нажмите «Вернуться» или проверьте оплату здесь."}
+	return payment.Method{Account: c.account(), ID: "cryptobot", Name: "Crypto Bot", Currency: "USDT", ReturnButton: true, Instructions: "Оплатите счёт в Crypto Bot. Нажмите «Вернуться» или проверьте оплату здесь."}
 }
 
 func (c *Client) Lookup(ctx context.Context, id string) (*model.PaymentConfirmation, error) {
@@ -104,6 +107,9 @@ func NewClient(baseURL, apiToken string) *Client {
 }
 
 func (c *Client) Create(ctx context.Context, r payment.Request) (payment.Invoice, error) {
+	if err := c.CheckAccount(ctx); err != nil {
+		return payment.Invoice{}, err
+	}
 	fields := map[string]any{"asset": r.Currency, "amount": r.Amount.StringFixed(2), "description": "VPN Subscription", "payload": r.Reference, "expires_in": 3600}
 	if r.ReturnURL != "" {
 		fields["paid_btn_name"] = "callback"
@@ -121,13 +127,17 @@ func (c *Client) Create(ctx context.Context, r payment.Request) (payment.Invoice
 		return payment.Invoice{}, err
 	}
 	inv := response.Result
-	if !response.OK || inv.InvoiceID <= 0 {
+	value, parseErr := decimal.NewFromString(inv.Amount)
+	if !response.OK || inv.InvoiceID <= 0 || inv.Payload != r.Reference || inv.Asset != r.Currency || parseErr != nil || !value.Equal(r.Amount) || inv.Status != "active" {
 		return payment.Invoice{}, errors.New("invoice creation rejected")
 	}
 	return payment.Invoice{ID: strconv.FormatInt(inv.InvoiceID, 10), URL: inv.PayURL, ExpiresAt: inv.Expiration}, nil
 }
 
 func (c *Client) GetInvoiceContext(ctx context.Context, invoiceID int64) (*Invoice, error) {
+	if err := c.CheckAccount(ctx); err != nil {
+		return nil, err
+	}
 	path := "/getInvoices?invoice_ids=" + url.QueryEscape(strconv.FormatInt(invoiceID, 10))
 	var response struct {
 		OK        bool            `json:"ok"`
@@ -146,8 +156,8 @@ func (c *Client) GetInvoiceContext(ctx context.Context, invoiceID int64) (*Invoi
 	if err != nil {
 		return nil, fmt.Errorf("decode invoices: %w", err)
 	}
-	if len(items) == 0 {
-		return nil, fmt.Errorf("get invoice: invoice %d not found", invoiceID)
+	if len(items) != 1 || items[0].InvoiceID != invoiceID {
+		return nil, errors.New("ambiguous invoice response")
 	}
 	return &items[0], nil
 }
@@ -167,7 +177,7 @@ func (c *Client) doJSON(ctx context.Context, method, path string, body []byte, d
 	}
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return fmt.Errorf("send request: %w", err)
+		return errors.New("provider request failed")
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
@@ -191,4 +201,52 @@ func decodeInvoiceItems(raw json.RawMessage) ([]Invoice, error) {
 		return nil, err
 	}
 	return result.Items, nil
+}
+
+func NewAccountClient(url, token string, id int64) *Client {
+	c := NewClient(url, token)
+	c.appID = id
+	return c
+}
+func (c *Client) account() string { return c.baseURL + "#" + strconv.FormatInt(c.appID, 10) }
+func (c *Client) CheckAccount(ctx context.Context) error {
+	if c.verified.Load() {
+		return nil
+	}
+	var res struct {
+		OK     bool
+		Result struct {
+			ID int64 `json:"app_id"`
+		}
+	}
+	if c.appID <= 0 || c.doJSON(ctx, "GET", "/getMe", nil, &res) != nil || !res.OK || res.Result.ID != c.appID {
+		return errors.New("provider account verification failed")
+	}
+	c.verified.Store(true)
+	return nil
+}
+func (c *Client) PaidPage(ctx context.Context, offset, count int) ([]string, error) {
+	if err := c.CheckAccount(ctx); err != nil {
+		return nil, err
+	}
+	var res struct {
+		OK     bool
+		Result json.RawMessage
+	}
+	path := fmt.Sprintf("/getInvoices?status=paid&offset=%d&count=%d", offset, count)
+	if err := c.doJSON(ctx, "GET", path, nil, &res); err != nil {
+		return nil, err
+	}
+	items, err := decodeInvoiceItems(res.Result)
+	if !res.OK || err != nil || items == nil || len(items) > count {
+		return nil, errors.New("invalid invoice history")
+	}
+	ids := make([]string, len(items))
+	for i, v := range items {
+		if v.Status != "paid" || v.InvoiceID <= 0 {
+			return nil, errors.New("invalid history entry")
+		}
+		ids[i] = strconv.FormatInt(v.InvoiceID, 10)
+	}
+	return ids, nil
 }

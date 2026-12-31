@@ -2,7 +2,9 @@ package service
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 
 	"net/url"
 	"time"
@@ -71,11 +73,16 @@ func (s *PaymentService) CreateInvoice(ctx context.Context, user int64, provider
 		return nil, errors.New("invalid invoice request")
 	}
 	method := adapter.Method()
-	p := &model.Payment{ID: uuid.NewString(), Provider: method.ID, UserTgID: user, Amount: amount, Asset: method.Currency, DurationDays: days, Status: "active", CreatedAt: time.Now().UTC()}
+	if verifier, ok := adapter.(interface{ CheckAccount(context.Context) error }); ok {
+		if err := verifier.CheckAccount(ctx); err != nil {
+			return nil, err
+		}
+	}
+	p := &model.Payment{ID: uuid.NewString(), Account: method.Account, OrderVersion: 1, Provider: method.ID, UserTgID: user, Amount: amount, Asset: method.Currency, DurationDays: days, Status: "active", CreatedAt: time.Now().UTC()}
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	return s.payments.Checkout(ctx, p, func() error {
-		req := payment.Request{Reference: p.ID, Amount: amount, Currency: p.Asset}
+		req := payment.Request{Reference: orderReference(p), Amount: amount, Currency: p.Asset}
 		if method.ReturnButton && returnLink != nil {
 			req.ReturnURL = returnLink(p.ID)
 		}
@@ -125,24 +132,35 @@ func (s *PaymentService) ProcessWebhook(ctx context.Context, provider, invoice s
 	return err
 }
 
+var errMismatch = errors.New("provider settlement requires review")
+
+func orderReference(p *model.Payment) string {
+	if p.OrderVersion == 0 {
+		return p.ID
+	}
+	return fmt.Sprintf("v1:%s:%x", p.ID, sha256.Sum256([]byte(fmt.Sprintf("%s|%s|%d|%d|%s|%s", p.ID, p.Account, p.UserTgID, p.DurationDays, p.Amount.String(), p.Asset))))
+}
 func (s *PaymentService) verify(ctx context.Context, p *model.Payment) (PaymentResult, error) {
 	result := PaymentResult{Payment: p}
 	adapter := s.providers.Get(p.Provider)
 	if adapter == nil {
 		return result, errors.New("payment method unavailable")
 	}
+	if p.Account != adapter.Method().Account || p.OrderVersion < 0 || p.OrderVersion > 1 {
+		return result, errMismatch
+	}
 	c, err := adapter.Lookup(ctx, p.InvoiceID)
 	if err != nil {
 		return result, err
 	}
 	if p.UserTgID <= 0 || c == nil || c.ProviderPaymentID != p.InvoiceID || !p.Amount.IsPositive() || !c.Amount.Equal(p.Amount) || c.Asset != p.Asset {
-		return result, errors.New("provider invoice mismatch")
+		return result, errMismatch
 	}
 	days := p.DurationDays
-	if days == 0 && c.LegacyUser == p.UserTgID && c.LegacyDays > 0 {
+	if days == 0 && p.OrderVersion == 0 && c.LegacyUser == p.UserTgID && c.LegacyDays > 0 {
 		days = c.LegacyDays
-	} else if days <= 0 || c.Reference != p.ID {
-		return result, errors.New("invoice reference mismatch")
+	} else if days <= 0 || c.Reference != orderReference(p) {
+		return result, errMismatch
 	}
 	result.Status = c.Status
 	switch c.Status {
@@ -154,8 +172,11 @@ func (s *PaymentService) verify(ctx context.Context, p *model.Payment) (PaymentR
 	default:
 		return result, errors.New("unknown payment state")
 	}
-	if p.Status == "paid" || p.Status == "applied" {
+	if p.Status == "applied" {
 		return result, nil
+	}
+	if p.Status != "active" && p.Status != "expired" {
+		return result, errMismatch
 	}
 	repo := s.payments
 	draft, err := s.subscriptions.PrepareSubscription(ctx, p.UserTgID, days)

@@ -13,6 +13,7 @@ import (
 )
 
 type Method struct {
+	Account                          string
 	ID, Name, Currency, Instructions string
 	ReturnButton                     bool
 	UnitPrice                        decimal.Decimal // Optional currency-specific override of the default tariff.
@@ -60,3 +61,8 @@ func NewRegistry(enabled ...PaymentProvider) (*Registry, error) {
 
 func (r *Registry) Methods() []Method             { return append([]Method(nil), r.methods...) }
 func (r *Registry) Get(id string) PaymentProvider { return r.providers[id] }
+
+// PaidHistory is optional. Returned IDs are discovery hints, never proof of payment.
+type PaidHistory interface {
+	PaidPage(context.Context, int, int) ([]string, error)
+}
