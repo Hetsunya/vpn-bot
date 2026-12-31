@@ -20,11 +20,11 @@ import (
 // (it can contain private keys and other clients).
 type Target struct {
 	ID, Port        int
-	Name, Key       string
+	Host, Name, Key string
 	Names, ShortIDs []string
 }
 
-func (c *Client) Targets(ctx context.Context, local []int) ([]Target, error) {
+func (c *Client) Targets(ctx context.Context, local []int, policy Publication) ([]Target, error) {
 	var rows []struct {
 		ID, NodeID, Port       int
 		Enable, ExcludeFromSub bool
@@ -36,12 +36,18 @@ func (c *Client) Targets(ctx context.Context, local []int) ([]Target, error) {
 		return nil, err
 	}
 	var out []Target
+	keys := map[string]bool{}
+	seen := map[int]bool{}
 	for _, v := range rows {
 		if !v.Enable || v.ExcludeFromSub || v.Protocol != "vless" || (v.ExpiryTime > 0 && v.ExpiryTime <= time.Now().UnixMilli()) {
 			continue
 		}
 		if v.NodeID == 0 && !slices.Contains(local, v.ID) {
 			continue
+		}
+		endpoint, approved := policy[v.ID]
+		if !approved || seen[v.ID] || v.NodeID < 0 || (v.NodeID != 0 && slices.Contains(local, v.ID)) || !publicLabel.MatchString(v.Remark) {
+			return nil, fmt.Errorf("%w: unexpected inbound ID or unsafe location", ErrPermanent)
 		}
 		raw := v.StreamSettings
 		var enc string
@@ -65,10 +71,15 @@ func (c *Client) Targets(ctx context.Context, local []int) ([]Target, error) {
 		if v.ID <= 0 || v.Port < 1 || v.Port > 65535 || strings.TrimSpace(v.Remark) == "" || r.Settings.PublicKey == "" || len(r.ServerNames) == 0 || len(r.ShortIDs) == 0 {
 			return nil, ErrPermanent
 		}
-		out = append(out, Target{ID: v.ID, Name: v.Remark, Port: v.Port, Key: r.Settings.PublicKey, Names: r.ServerNames, ShortIDs: r.ShortIDs})
+		if keys[r.Settings.PublicKey] || v.Port != endpoint.Port || !validReality(r.Settings.PublicKey, r.ServerNames, r.ShortIDs) {
+			return nil, fmt.Errorf("%w: duplicate or invalid REALITY identity or port", ErrPermanent)
+		}
+		seen[v.ID] = true
+		keys[r.Settings.PublicKey] = true
+		out = append(out, Target{Host: endpoint.Host, ID: v.ID, Name: v.Remark, Port: v.Port, Key: r.Settings.PublicKey, Names: r.ServerNames, ShortIDs: r.ShortIDs})
 	}
-	if len(out) == 0 {
-		return nil, fmt.Errorf("%w: no eligible master inbounds", ErrPermanent)
+	if len(out) == 0 || len(out) != len(policy) {
+		return nil, fmt.Errorf("%w: empty or incomplete approved catalog", ErrPermanent)
 	}
 	return out, nil
 }
@@ -108,7 +119,7 @@ func parseFeed(body, id string, targets []Target) (string, error) {
 	if !strings.HasPrefix(body, "vless://") {
 		decoded, err := base64.StdEncoding.DecodeString(body)
 		if err != nil {
-			return "", errors.New("invalid master feed encoding")
+			return "", fmt.Errorf("%w: invalid master feed encoding", ErrPermanent)
 		}
 		body = strings.TrimSpace(string(decoded))
 	}
@@ -120,7 +131,7 @@ func parseFeed(body, id string, targets []Target) (string, error) {
 			return "", ErrPermanent
 		}
 		q, err := url.ParseQuery(u.RawQuery)
-		if err != nil || q.Get("security") != "reality" || q.Get("type") != "tcp" || q.Get("encryption") != "none" || q.Get("sni") == "" || !q.Has("sid") {
+		if err != nil || (q.Get("flow") != "" && q.Get("flow") != "xtls-rprx-vision") || (q.Get("fp") != "" && q.Get("fp") != "chrome") || q.Get("security") != "reality" || q.Get("type") != "tcp" || q.Get("encryption") != "none" || q.Get("sni") == "" || !q.Has("sid") {
 			return "", ErrPermanent
 		}
 		for k, values := range q {
@@ -134,7 +145,7 @@ func parseFeed(body, id string, targets []Target) (string, error) {
 			}
 		}
 		index := slices.IndexFunc(targets, func(t Target) bool {
-			return t.Key == q.Get("pbk") && strconv.Itoa(t.Port) == u.Port() && slices.Contains(t.Names, q.Get("sni")) && slices.Contains(t.ShortIDs, q.Get("sid"))
+			return t.Host == u.Hostname() && t.Key == q.Get("pbk") && strconv.Itoa(t.Port) == u.Port() && slices.Contains(t.Names, q.Get("sni")) && slices.Contains(t.ShortIDs, q.Get("sid"))
 		})
 		if index < 0 || links[index] != "" {
 			return "", ErrPermanent
@@ -144,7 +155,7 @@ func parseFeed(body, id string, targets []Target) (string, error) {
 		links[index] = u.String()
 	}
 	if len(links) == 0 || slices.Contains(links, "") {
-		return "", errors.New("master feed incomplete")
+		return "", fmt.Errorf("%w: master feed incomplete", ErrPermanent)
 	}
 	return strings.Join(links, "\n"), nil
 }

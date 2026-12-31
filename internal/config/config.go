@@ -2,7 +2,7 @@ package config
 
 import (
 	"encoding/base64"
-	"encoding/json"
+
 	"errors"
 	"fmt"
 	"net"
@@ -19,19 +19,20 @@ import (
 )
 
 type Config struct {
-	BotToken                   string
-	PanelKey, PreviousPanelKey []byte
-	Profiles                   map[string]PanelProfile
-	BotUsername, SupportURL    string
-	CryptoEnabled              bool
-	AdminIDs                   []int64
+	BotToken                      string
+	PanelKey, PreviousPanelKey    []byte
+	MasterTopology, MasterTargets string
+	CryptoAppID                   int64
+	BotUsername, SupportURL       string
+	CryptoEnabled                 bool
+	AdminIDs                      []int64
 
 	DefaultSubPrice        string
 	DefaultSubDurationDays int
-	DefaultSubTrafficGB    int64
-	WebhookAddr            string
-	PublicBaseURL          string
-	MasterSubURL           string
+
+	WebhookAddr   string
+	PublicBaseURL string
+	MasterSubURL  string
 
 	DBHost     string
 	DBPort     string
@@ -101,8 +102,8 @@ func parse(values map[string]string, lookup func(string) (string, bool)) (*Confi
 		return nil, errors.New("invalid DEFAULT_SUB_DURATION_DAYS")
 	}
 	traffic, err := strconv.ParseInt(defaulted("DEFAULT_SUB_TRAFFIC_GB", "0"), 10, 64)
-	if err != nil || traffic < 0 || traffic > 8589934591 {
-		return nil, errors.New("invalid DEFAULT_SUB_TRAFFIC_GB")
+	if err != nil || traffic != 0 {
+		return nil, errors.New("DEFAULT_SUB_TRAFFIC_GB must be 0 (unlimited)")
 	}
 	key, err := loadKey(get("PANEL_KEY"), "PANEL_KEY")
 	if err != nil {
@@ -112,25 +113,7 @@ func parse(values map[string]string, lookup func(string) (string, bool)) (*Confi
 	if err != nil {
 		return nil, err
 	}
-	var profiles map[string]PanelProfile
-	if path := get("PANEL_PROFILES_FILE"); path != "" {
-		if len(key) == 0 {
-			return nil, errors.New("PANEL_KEY required with PANEL_PROFILES_FILE")
-		}
-		if !filepath.IsAbs(path) {
-			path = filepath.Join(Root(), path)
-		}
-		data, err := os.ReadFile(path)
-		if err != nil || json.Unmarshal(data, &profiles) != nil {
-			return nil, errors.New("cannot read PANEL_PROFILES_FILE as JSON")
-		}
-		validName := regexp.MustCompile("^[a-zA-Z0-9_-]{1,64}$")
-		for name, p := range profiles {
-			if !validName.MatchString(name) || !secureEndpoint(p.URL) || p.Username == "" || p.Password == "" {
-				return nil, errors.New("invalid panel profile in PANEL_PROFILES_FILE")
-			}
-		}
-	}
+	appID, _ := strconv.ParseInt(get("CRYPTO_APP_ID"), 10, 64)
 	adminIDs, err := parseAdminIDs(get("ADMIN_IDS"))
 	if err != nil {
 		return nil, errors.New("invalid ADMIN_IDS")
@@ -147,15 +130,15 @@ func parse(values map[string]string, lookup func(string) (string, bool)) (*Confi
 		BotToken:         get("BOT_TOKEN"),
 		PanelKey:         key,
 		PreviousPanelKey: previous,
-		Profiles:         profiles,
-		AdminIDs:         adminIDs,
+		MasterTopology:   get("MASTER_TOPOLOGY"), MasterTargets: get("MASTER_TARGETS"), CryptoAppID: appID,
+		AdminIDs: adminIDs,
 
 		DefaultSubPrice:        get("DEFAULT_SUB_PRICE"),
 		DefaultSubDurationDays: days,
-		DefaultSubTrafficGB:    traffic,
-		WebhookAddr:            defaulted("WEBHOOK_ADDR", ":8080"),
-		MasterSubURL:           get("MASTER_SUB_URL"),
-		PublicBaseURL:          strings.TrimRight(get("PUBLIC_BASE_URL"), "/"),
+
+		WebhookAddr:   defaulted("WEBHOOK_ADDR", ":8080"),
+		MasterSubURL:  get("MASTER_SUB_URL"),
+		PublicBaseURL: strings.TrimRight(get("PUBLIC_BASE_URL"), "/"),
 
 		DBHost:     get("DB_HOST"),
 		DBPort:     get("DB_PORT"),
@@ -195,17 +178,23 @@ func (c Config) Validate() error {
 	if len(missing) > 0 {
 		return fmt.Errorf("missing required configuration: %s", strings.Join(missing, ", "))
 	}
-	if !httpURL(c.PublicBaseURL) {
+	if !secureEndpoint(c.PublicBaseURL) {
 		return fmt.Errorf("invalid PUBLIC_BASE_URL")
 	}
-	if c.MasterSubURL != "" && (!httpURL(c.MasterSubURL) || !strings.HasPrefix(c.MasterSubURL, "https://") || len(c.PanelKey) == 0) {
+	if c.MasterSubURL == "" || (!httpURL(c.MasterSubURL) || !strings.HasPrefix(c.MasterSubURL, "https://") || len(c.PanelKey) == 0) {
 		return errors.New("MASTER_SUB_URL requires HTTPS and PANEL_KEY")
+	}
+	if c.MasterTopology != "combined" && c.MasterTopology != "remote-only" {
+		return errors.New("set MASTER_TOPOLOGY to combined or remote-only")
+	}
+	if strings.TrimSpace(c.MasterTargets) == "" {
+		return errors.New("MASTER_TARGETS must approve at least one inbound")
 	}
 	if c.SupportURL != "" && (!httpURL(c.SupportURL) || !strings.HasPrefix(c.SupportURL, "https://")) {
 		return errors.New("invalid SUPPORT_URL")
 	}
-	if c.CryptoEnabled && !secureEndpoint(c.CryptoAPIURL) {
-		return errors.New("invalid CRYPTO_API_URL")
+	if c.CryptoEnabled && (c.CryptoAppID <= 0 || (c.CryptoAPIURL != "https://pay.crypt.bot/api" && c.CryptoAPIURL != "https://testnet-pay.crypt.bot/api")) {
+		return errors.New("set a positive CRYPTO_APP_ID and the exact Crypto Pay live or testnet CRYPTO_API_URL")
 	}
 	switch c.DBSSLMode {
 	case "", "disable", "allow", "prefer", "require", "verify-ca", "verify-full":
@@ -278,8 +267,6 @@ func (c Config) DatabaseDSN() string {
 	u.RawQuery = query.Encode()
 	return u.String()
 }
-
-type PanelProfile struct{ URL, Username, Password string }
 
 func loadKey(value, name string) ([]byte, error) {
 	if value == "" {

@@ -9,7 +9,7 @@ import (
 )
 
 func TestNativeFeed(t *testing.T) {
-	targets := []Target{{Port: 443, Name: "First location", Key: "a", Names: []string{"s"}, ShortIDs: []string{"01"}}, {Port: 443, Name: "Second", Key: "b", Names: []string{"s"}, ShortIDs: []string{"02"}}}
+	targets := []Target{{Port: 443, Host: "one", Name: "First location", Key: "a", Names: []string{"s"}, ShortIDs: []string{"01"}}, {Port: 443, Host: "two", Name: "Second", Key: "b", Names: []string{"s"}, ShortIDs: []string{"02"}}}
 	first := "vless://id@one:443?security=reality&type=tcp&pbk=a&sid=01&sni=s&encryption=none#private-email"
 	second := "vless://id@two:443?security=reality&type=tcp&pbk=b&sid=02&sni=s&encryption=none#private-email"
 	feed := second + "\n" + first
@@ -19,7 +19,7 @@ func TestNativeFeed(t *testing.T) {
 			t.Fatal("invalid sanitized output", err)
 		}
 	}
-	for _, bad := range []string{first, first + "\n" + first, "<html>", strings.Replace(feed, "id@", "other@", 1), strings.Replace(feed, "sid=02", "sid=01", 1), strings.Replace(feed, "pbk=b", "pbk=z", 1), strings.Replace(feed, "sni=s", "sni=x", 1), strings.Replace(feed, "443", "444", 1), feed + "\nhttps://admin", strings.Replace(feed, "pbk=b", "pbk=b&pbk=a", 1), strings.Replace(feed, "pbk=b", "pbk=b&secret=hidden", 1)} {
+	for _, bad := range []string{strings.Replace(feed, "@one", "@bad", 1), strings.Replace(feed, "type=tcp", "type=tcp&flow=wrong", 1), first, first + "\n" + first, "<html>", strings.Replace(feed, "id@", "other@", 1), strings.Replace(feed, "sid=02", "sid=01", 1), strings.Replace(feed, "pbk=b", "pbk=z", 1), strings.Replace(feed, "sni=s", "sni=x", 1), strings.Replace(feed, "443", "444", 1), feed + "\nhttps://admin", strings.Replace(feed, "pbk=b", "pbk=b&pbk=a", 1), strings.Replace(feed, "pbk=b", "pbk=b&secret=hidden", 1)} {
 		if got, err := parseFeed(bad, "id", targets); err == nil || got != "" {
 			t.Error("unsafe or incomplete feed accepted")
 		}
@@ -55,7 +55,7 @@ func TestMasterSessionRecovery(t *testing.T) {
 		}))
 		c := NewClient(h.URL, "", "")
 		c.token = "expired"
-		if _, err := c.GetAllInboundsContext(t.Context()); err == nil || c.token != "" {
+		if _, err := c.Targets(t.Context(), nil, nil); err == nil || c.token != "" {
 			t.Fatal("next attempt must reauthenticate")
 		}
 		h.Close()
