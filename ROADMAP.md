@@ -1,41 +1,17 @@
 # VPN bot roadmap
 
-## Project status
+[Stage 3.2 staging evidence](docs/amsterdam-staging.md) records the working Frankfurt and Amsterdam subscription. Preserve both hosts, existing URLs, users, receipts and financial history. This roadmap describes changes to qualify before rollout.
 
-[Staging](docs/amsterdam-staging.md) serves Frankfurt and Amsterdam from one native 3x-ui 3.13.5 master behind the original paid URL. Go retains payment and entitlement ownership. Frankfurt-to-Amsterdam traffic satisfies staging acceptance. External mobile connectivity remains an unresolved provider limitation and does not gate application testing.
+| Stage | Outcome and exit criteria |
+| --- | --- |
+| 4.0 — Architecture Audit | Complete. [F01–F19 and decisions](docs/architecture-audit.md). |
+| 4.1 — Critical Fixes and Native Architecture Simplification | In review. [Implementation checkpoints](docs/stage-4.1-progress.md). One native master, durable holds, ordered delivery, settlement recovery, validated downloads, explicit location approvals. Review CI and rehearse upgrade on a representative copy before any deployment. |
+| 4.2 — Telegram UX and Connection Page | Distinguish purchased term, prepaid period, suspended and pending access. Keep copy fallback and test real client import behavior. Embed a privacy-preserving page in Go. |
+| 4.3 — Control Plane Isolation | Qualify a remote-only master with synthetic clients, master loss, partitions and delayed revocations. Keep combined staging until migration. Decide placement from evidence. |
+| 4.4 — Backup and Disaster Recovery | Encrypted off-site state and key recovery, integrity monitoring and fenced cold restore. Measure 15-minute RPO and two-hour RTO targets. Verify native rollback and identity continuity before considering physical schema removal. |
+| 4.5 — Production Readiness | Resolve Telegram checkout policy, support and refunds. Reconcile restored ledgers, confirm provider contract in isolation, load-test queues, set alerts, verify TLS, logging, least privilege, secret rotation and boot recovery. |
+| 5.0 — Production Infrastructure Migration | Require a tested continuity plan for the original literal IP, port, certificates, credentials and saved URLs. Rehearse cutover and rollback before approving a move. |
+| 6.0 — Closed Beta | Limited enrollment after safety gates. Observe delivery lag, failed refreshes, payment exceptions, support and recovery drills. |
+| 7.0 — Commercial Launch | Explicit owner approval after policy, recovery, security, reliability and continuity gates pass. |
 
-`[x]` completed and verified · `[~]` partial · `[ ]` planned · `[!]` unresolved
-
-## Completed
-
-- [x] **Storage and startup.** Configuration validation, process precedence, private Compose networking, ordered checksummed migrations, verified legacy adoption for versions 1–5, rollback and restart tests. See [operations](docs/operations.md).
-- [x] **Payment verification and grants (PAY-01–03).** The provider registry drives method selection. Crypto Pay and mock adapters exercise direct verification, ownership, price and reference checks, manual returns, signed events, duplicate and concurrent payments, and renewal across providers. The payment transaction queues one receipt per new grant.
-- [x] **Receipt recovery.** Atomic claims, bounded retries for rate limits, quarantine of ambiguous sends and recovery after process restart are covered by PostgreSQL and HTTPS fixtures. External delivery can still be lost after a crash. See [receipt semantics](docs/architecture.md#receipt-recovery).
-- [x] **Telegram presentation.** Private navigation, HTML escaping, admin authorization, media edits, caching, copy controls and fallbacks are tested. The six embedded OBHOD VPN banners and [gallery](docs/telegram.html) have synthetic data.
-- [x] **Node access (NODE-01, SUB-01, ACCESS-01).** Stable URLs, per-node identities, expiry, retry backoff, new-node scheduling and independent revocation work are covered by integration tests. Only explicit absence permits creation. Current readiness comes from node clients. Reconciliation refreshes active application summaries.
-- [x] **Panel credentials.** Migration 7 preserves old records for explicit encryption. Tests verify authenticated storage, rotation, tamper detection and the profile-based admin form. Operators still need to convert each existing database.
-- [x] **Local verification (TEST-01).** Unit, race, database and mock integration tests plus container startup, clean shutdown, restart, rebuild and persistent volume checks. See [TESTING.md](TESTING.md).
-
-- [x] **[Node automation](deploy/README.md).** Live Ubuntu amd64 bootstrap, IP certificate issuance, persistent firewall and swap, SSH after reboot, scoped enrollment, repeat registration and native adoption passed.
-- [x] **Native multi-node access (NODE-02).** The paid URL, existing UUID and expiry survived cutover and restart. Two valid configurations, Telegram rendering, synthetic renewal, duplicate prevention, offline recovery and eventual deletion were verified. A simulated catalog change exercises automatic enrollment for existing grants.
-
-## In progress
-
-- [~] **High · Validate checkout and presentation on real devices.** Run the [testnet and Telegram checklist](TESTING.md#manual-acceptance) with an isolated bot, test funds and desktop and mobile clients. Compare the [phone](docs/telegram-mobile.png) and [desktop](docs/telegram-desktop.png) samples. Record versions, copy behavior, return navigation, delivery and idempotency with and without a public signed webhook.
-- [~] **High · Validate hosted CI and GHCR.** Hosted CI passed for the staging fix. Its scanned artifact was verified and loaded on Frankfurt. Keep the [protected release path](docs/deployment.md#github-setup) separate and verify release tag immutability before production.
-
-## Next priorities
-
-1. [~] **High · Qualify the master for production.** Check quota accounting, large catalogs, cold standby recovery and revocation during sustained outages. Confirm subscription refresh on a supported client when suitable infrastructure is available. Keep independent-panel mode for deployments that have not migrated.
-2. [~] **High · Rehearse staging and restore.** The staging proxy passed HTTPS, invalid token, rate limit and request log checks. Verify the next scheduled certificate renewal, encrypted backup restoration, key recovery, rollback compatibility and alerting for old retries before enabling paid traffic.
-
-## Future improvements
-
-- [ ] **Low · Location profiles (AUTO-01).** Evaluate automatic selection once import compatibility and real measurements justify it. Current screens show saved access without latency or load estimates.
-- [ ] **Low · Additional payment methods.** Add only after choosing a provider with suitable verification, reference and currency precision guarantees. Follow the [adapter contract](docs/architecture.md#adding-a-payment-method).
-
-## Technical debt
-
-- [!] **Medium · Remote invoice creation can outlive a failed local save.** The checkout lock prevents duplicate taps but cannot roll back a remote call. Establish the provider's idempotent creation or lookup-by-reference capabilities before automating recovery.
-- [!] **Medium · Measure reconciliation under load.** Batch sizes limit work per pass, but slow sequential panel operations and full active-subscription summary queries may delay revocation. Measure queue ages and query plans on staging before changing concurrency or indexes. Check reactivation during an in-flight remote deletion.
-- [~] **Medium · Validate panel-version differences.** Unrecognized lookup failures conservatively block creation. Capture sanitized fixtures from the supported release before broadening error handling. Credential rotation in PostgreSQL does not change panel account passwords or erase old chat history.
+Crypto Pay stays. Platega is an unscheduled future adapter. No Stars implementation is planned in this scope. The policy risk remains open. No hard device limits, distributed quotas, additional services, decentralization or HA are planned for launch.

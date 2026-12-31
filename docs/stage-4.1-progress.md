@@ -21,3 +21,7 @@ F05/F12 and migration compatibility. Reservation commits before create, account-
 ## Increment 4
 
 F03/F04/F05/F06/F07/F08/F09/F15/F16/F17. Removed detach from the adapter and obsolete location and payment summary reads. Added operator authorization, durable settlement holds and direct review from authenticated events. Extended fixtures for suspension during an update, automatic attachment on policy expansion, queue priority, stale lease ownership, duplicate active rows, UTC and download saturation. Targeted integration, service, controller, bot and panel tests and lint passed. The previous push passed Linux test, PostgreSQL 16 and container jobs, including deployment dry runs and smoke. Local Windows has no Docker Linux engine or fcntl. Race with integration and govulncheck passed at increment 3. Next checkpoint is documentation, final checks and PR monitoring.
+
+## Increment 5
+
+Updated the audit register, architecture, operations, test guide, README and roadmap. On 88611a8 formatting, module tidy diff, module verification, vet, unit tests, race-enabled integration on disposable PostgreSQL 17, integration lint, govulncheck and diff checks passed. Compose base, release and test validation passed. Linux CI is authoritative for container build, image scan, smoke and deployment tests. See PR checks for the exact submitted revision. Remaining qualification and launch gates are in the F01–F19 register. No merge, live migration, credential rotation, real payment, staging change or deployment is included.

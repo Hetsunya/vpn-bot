@@ -1,5 +1,40 @@
 # Stage 4.0 — VPN architecture, simplification and production readiness
 
+## Stage 4.1 owner disposition
+
+This register supersedes the proposed sequence and owner choices in the historical audit below. Its original evidence and line references describe the Stage 3.2 baseline. See [implementation checkpoints](stage-4.1-progress.md), [operations](operations.md) and [current roadmap](../ROADMAP.md).
+
+The owner retains Crypto Pay and the provider abstraction. Platega has no date. Telegram policy remains unresolved for commercial launch. Preserve paid history and the current two hosts. Native master is the only writer. Go owns time-based entitlements and durable master delivery. 3x-ui owns node synchronization. Unlimited traffic, no device promise. Prefer encrypted off-site backups and tested cold recovery later, targeting 15 minutes RPO and two hours RTO pending measurement.
+
+| Finding | Status | Evidence or remaining gate |
+| --- | --- | --- |
+| F01 | Accepted risk | Crypto Pay retained by owner decision. Telegram digital payment policy remains an unresolved commercial launch blocker. No Stars. |
+| F02 | Deferred | Same public origin and route. The literal IP still needs a continuity plan and migration rehearsal. |
+| F03 | Partially resolved | Native-only configuration, one controller, no detach. TestNativeOnly, TestMasterPolicy and TestNativeLifecycle pass. Prior-image rollback on a representative restore remains open. |
+| F04 | Partially resolved | TestOwner and TestNativeLifecycle cover hold during update, paid renewal, removal, restoration and both rotations. Verify actual offline-node enforcement of the old UUID. |
+| F05 | Partially resolved | TestSettlementRecovery, TestInvoiceReturnAndLookup and TestCheckoutToUnifiedAccess cover reservation, missed and overlapping settlements, wrong account, quarantine and idempotency. Provider sandbox and restored-ledger comparison remain. |
+| F06 | Resolved | TestNativeLifecycle pauses delete and update, interleaves renewal and suspension, loses the create acknowledgement and reclaims an expired lease. Checks resulting panel state. Remote requests cannot be cancelled by a database revision. |
+| F07 | Partially resolved | TestSubscriptionFailures and TestNativeLifecycle cover denial, saturation, safe fallback and stale snapshots. Verify client refresh behavior under 503. |
+| F08 | Partially resolved | TestNativeFeed, TestMasterPolicy and TestNativeLifecycle enforce target checks, non-contraction and new approval. Check real catalog labels, tags and native feed variants before rollout. |
+| F09 | Partially resolved | TestExpirationIndependent and TestUTCAndQueuePriority cover separate scans, priority and fairness. Measure queue delays and native pending age under load. |
+| F10 | Deferred | Recovery exercise, support boundaries and launch authorization remain outstanding. |
+| F11 | Partially resolved | Separate startup, receipt outbox and health endpoints. Worker tests and isolated container restart smoke. Still need host reboot and prolonged Telegram outage rehearsal. |
+| F12 | Partially resolved | TestNativeOnly, TestInvoiceReturnAndLookup, TestPrivateFeedRejectsRedirectsAndUnsafeIDs and operator checks. Edge redaction, ACLs and deployment rotation require operational evidence. |
+| F13 | Resolved | Time-only configuration rejects finite traffic. TestNativeOnly, TestNativeLifecycle and gallery checks cover the sold policy. No device guarantee. |
+| F14 | Partially resolved | Both topology policies pass TestNativeLifecycle. Live remote-only and master outage qualification deferred. |
+| F15 | Partially resolved | One delivery per grant, no payment sync summaries. TestUpgradeNativeSeven preserves identifiers and pending removal. Retain historical columns pending restore and rollback. |
+| F16 | Resolved | Independent provisioning, profile entry, URI builder and unused mutation/read paths retired. Provider, panel, bot flow and gallery tests retained. |
+| F17 | Partially resolved | TestUTCAndQueuePriority, TestUpgradeNativeSeven, TestPaymentApplicationPostgres and TestSettlementRecovery cover UTC, unknown starts, uniqueness and stacked terms. Historical zone provenance and progress display remain. |
+| F18 | Partially resolved | Shared catalog, bounded indexed scans, cleared revoked snapshots. TestNativeLifecycle and priority tests cover behavior. Load, growth and retention qualification remain. |
+| F19 | Not applicable | Owner retained native 3x-ui and the monolith. No platform migration, HA or decentralization. |
+
+Migrations 8 and 9 are forward-only. Files 1–7 stay unchanged. Fence all writers, preserve matching PostgreSQL, master, node and key backups, and validate on a restored copy before rollout. Reject ambiguous identities and keep pending revocations. No mixed-version workers. A previous binary may refuse the new migration ledger and cannot enforce holds. After any new writes, keep writers fenced and fix forward or use a tested compatible native image. Never delete migration history or rewind accepted payments. A coordinated pre-cutover restore is an option only before new writes and after reconciling provider activity.
+
+---
+
+## Original Stage 4.0 assessment
+
+
 **Decision for review · 31 December 2026 UTC · Do not open commercial checkout yet**
 
 [Current system](#2-current-architecture) · [Target](#3-recommended-target-architecture) · [Findings](#4-prioritized-findings-and-technical-backlog) · [Ownership and removals](#5-responsibility-and-simplification-decisions) · [Topology](#6-control-plane-data-plane-and-public-interfaces) · [Failures](#7-failure-and-recovery-matrix) · [Recovery](#8-backup-and-disaster-recovery-strategy) · [Roadmap](#15-proposed-roadmap-and-implementation-sequence) · [Decisions](#16-open-questions-and-approval-record) · [Sources](#17-source-index-and-interpretation)
