@@ -30,11 +30,12 @@ Use an absolute HTTP(S) base URL without credentials, query or fragment. Localho
 | Additional setting | Behavior |
 | --- | --- |
 | `DEFAULT_SUB_PRICE` | Positive decimal, up to 9 integer and 2 fractional digits. The 1, 3, 6 and 12 unit offers use 0%, 10%, 15% and 20% discounts. The only configured adapter charges USDT. |
-| `DEFAULT_SUB_DURATION_DAYS`, `DEFAULT_SUB_TRAFFIC_GB` | Optional. 1–36500 days per unit (default 30) and 0–8589934591 GiB per node (default 0, unlimited). |
-| `MASTER_SUB_URL` | Optional private HTTPS subscription prefix on the controller hostname, including the configured path but no client ID. Requires `PANEL_KEY`. See [native controller](#native-controller). |
-| `PANEL_KEY` | Standard Base64 of 32 random bytes. Required for any stored server or profile file. |
+| `DEFAULT_SUB_DURATION_DAYS`, `DEFAULT_SUB_TRAFFIC_GB` | Optional. 1–36500 days per unit (default 30) and only 0 for unlimited traffic. |
+| `MASTER_SUB_URL` | Required private HTTPS subscription prefix on the controller hostname, including the configured path but no client ID. Requires `PANEL_KEY`. See [native controller](#native-controller). |
+| `PANEL_KEY` | Standard Base64 of 32 random bytes. Required for the native controller. |
 | `PANEL_PREVIOUS_KEY` | Old key for the offline rotation command only. Leave unset at runtime. |
-| `PANEL_PROFILES_FILE` | Optional JSON file for admin registration. Relative paths resolve from the project or image root. |
+| `MASTER_TOPOLOGY`, `MASTER_TARGETS` | Required explicit role and approved public destinations. |
+| `CRYPTO_APP_ID` | Required positive application ID when enabled. Use the exact live or testnet API root and its own token. |
 | `BOT_IMAGE`, `APP_DB_USER`, `APP_DB_PASSWORD` | Required by [the release overlay](deployment.md) only. |
 
 Use positive numeric IDs in `ADMIN_IDS`. Leave empty to disable admin access. Remote provider and new panel URLs require HTTPS. HTTP is allowed for loopback fixtures. `PANEL_SUB_PORT` and global panel credentials no longer configure nodes. Payment returns use the username from Telegram, so a webhook is optional.
@@ -59,43 +60,49 @@ docker compose run --rm bot -encrypt-panels
 
 The command applies pending migrations first. Migration 7 adds storage but leaves all existing server records untouched. The conversion locks the servers table, authenticates any existing ciphertext, then seals the panel URL, username, password and original API secret with [AES-256-GCM and a random nonce](https://pkg.go.dev/crypto/cipher#NewGCMWithRandomNonce). The server ID is authenticated. The old fields are blanked in the same transaction. Rotate before 2³² seals under one key.
 
-A key mismatch or corrupt record aborts conversion. Stop, verify key versions and restore a matching backup in isolation if necessary. After an interrupted rotation verify which key authenticates before retrying. Do not clear records or generate a replacement key to recover lost data. The old binary cannot use encrypted rows. Old backups, WAL and earlier Telegram messages may still contain secrets. Restrict access, rotate previously disclosed panel logins and use a new profile when registering a replacement node.
+A key mismatch or corrupt record aborts conversion. Stop, verify key versions and restore a matching backup in isolation if necessary. After an interrupted rotation verify which key authenticates before retrying. Do not clear records or generate a replacement key to recover lost data. The old binary cannot use encrypted rows. Old backups, WAL and earlier Telegram messages may still contain secrets. Restrict access, rotate previously disclosed panel logins and verify any replacement directly through the master.
 
 ### Native controller
 
-Use the [native architecture](architecture.md#native-master-delivery) for a dedicated 3x-ui 3.13.5 master. Back up PostgreSQL, both panel databases, keys and deployment settings before cutover. Check that there is exactly one server record, enabled, with encrypted HTTPS credentials and explicit local inbound IDs. Multiple independent server records require a separate identity and data migration. Do not delete them to pass validation.
-
-Enable HTTPS subscription serving on the master and allow access only from the application network. Set `MASTER_SUB_URL` in the protected environment to that listener's HTTPS base and private subscription path. The hostname must match the encrypted controller URL. Keep `PUBLIC_BASE_URL` unchanged. Never place the private prefix or native subId in a Telegram message or proxy logs. Recreate only the bot with the updated Compose file. Use one poller.
-
-For each new location, follow [bootstrap and registration](../deploy/README.md#register-with-a-native-master). Verify the selected tag and remote address, public remark, independent REALITY key and native subscription visibility. Do not add a PostgreSQL server, panel profile or Telegram entry for it. The master owns its enrollment and remote state. New purchases use the refreshed catalog. Existing grants pick up membership on their next successful reconciliation, normally within one hour plus batch time. Verify a sample feed over trusted HTTPS and refresh the saved subscription in the client. The bot's admin menu retains statistics.
-
-To roll back to independent mode, stop the bot, verify a backup and the original local-only IDs, restore the previous image and environment, and reconcile affected jobs. The independent worker will detach remote bindings. A multiline snapshot cannot be read by the old binary until replaced. Plan a maintenance window and confirm the same public token still returns the local configuration. Never rewind the payment database to revert an image.
-
-### Register a node
-
-The following profile form is for independent-panel installations or initial controller setup before enabling native mode.
-
-Set `PANEL_PROFILES_FILE=secrets/panels.json` and create that local file outside version control. The dedicated `secrets/` directory is mounted read-only at `/app/secrets`. Grant read access to UID 65532 and keep unrelated secrets out of the directory. Use your actual panel prefix and credentials in place of these placeholders.
+Use one encrypted controller row. For **empty installations only**, supply a protected UTF-8 JSON object on stdin to `-init-controller`. For example, an isolated combined fixture uses the following shape.
 
 ```json
-{
-  "node_1": {
-    "url": "https://panel.example.invalid/private-prefix",
-    "username": "<panel login>",
-    "password": "<panel password>"
-  }
-}
+{"Name":"master","PanelURL":"https://master.example/private","PanelUsername":"fixture","PanelPassword":"fixture","InboundIDs":[1]}
 ```
 
-Restart or recreate the bot to load profiles. Open `/admin` in a private chat, choose **Добавить сервер** and send only public metadata and the profile alias.
+Use a secret source outside the repository. Do not pass real credentials on the command line. Use `MASTER_SUB_URL=https://master.example/feed` with the master's actual private HTTPS prefix, never a client ID. Use the same hostname as the panel. Keep management and native subscriptions private. For this fixture use `MASTER_TOPOLOGY=combined` and `MASTER_TARGETS=1=fra.example:443,2=ams.example:443`. For a remote-only fixture use `InboundIDs: []`, `MASTER_TOPOLOGY=remote-only` and `MASTER_TARGETS=2=ams.example:443`. No role is inferred. Deployment of the latter is deferred.
 
-```text
-Name: Netherlands
-Profile: node_1
-Inbounds: 1,2
-```
+Keys are positive **master inbound IDs**. Approve only public destinations with the real inbound ports. Require safe public remarks, distinct REALITY keys, valid server names and nonempty short IDs. Confirm the full sanitized feed against a synthetic client. Use [native registration](../deploy/README.md#register-with-a-native-master) for enrollment. Update the policy and recreate the application with the approved list. Verify convergence and remote pending operations. Missing locations, unexpected bindings or unapproved eligible remotes require review. Resolve drift in the master and policy. Do not delete rows or clear memberships to silence errors. A bad catalog can delay even a requested removal. Keep the download denial in place and escalate native enforcement.
 
-The alias accepts 1–64 ASCII letters, digits, underscores or hyphens. Use positive inbound IDs specific to the node. Omission selects all enabled inbounds. Set the first one explicitly to a compatible TCP/REALITY inbound. The host part of the panel URL must be a suitable public VPN address. The file is an import source. Editing it does not change existing rows. Once registered, unset the variable and remove the plaintext file securely if no longer needed. Protect any retained copy. Verify configuration on a disposable panel before onboarding users.
+### Stage 4.1 upgrade gate
+
+Migrations 8 and 9 are forward-only. Files 1–7 stay unchanged. Fence all writers, preserve matching PostgreSQL, master, node and key backups, and validate on a restored copy before rollout. Reject ambiguous identities and keep pending revocations. No mixed-version workers. A previous binary may refuse the new migration ledger and cannot enforce holds. After any new writes, keep writers fenced and fix forward or use a tested compatible native image. Never delete migration history or rewind accepted payments. A coordinated pre-cutover restore is an option only before new writes and after reconciling provider activity.
+
+1. Preserve the exact existing `PUBLIC_BASE_URL` including IP and port. Inventory the actual job email and UUID, private panel subId, public token, deadlines and outstanding removals securely. Check one active encrypted controller, no duplicate jobs or current grants, no conflicting active removals and no missing active identities. A conflict requires operator reconciliation before migration. Never substitute the legacy database sub_id for the native one.
+2. On the isolated copy verify UTC provenance, both encrypted panel state and application key, the explicit role and the entire approved catalog. Confirm historical provider environment and account independently. Disable all other writers and external notifications on the copy. Never point a clone at live external services.
+3. Migration 8 installs the suspension history, revision trigger, uniqueness constraints, leases, period and snapshot metadata. Historical snapshots need fresh validation. No invented start dates. Migration 9 adds order provenance, settlement cursor, review and evidence. It leaves historical orders unbound. Apply with `-migrate-only`. Compare before and after identities, counts and deadlines. Test control of pending operations and full feed refresh before exposure. Account attribution and review are described below.
+4. Production cutover, backup automation and any physical drops require separate approval. This branch is not a deployment instruction.
+
+### Local owner actions
+
+Only the trusted host operator with database access may invoke `-subscription-action`. Require a single positive owner ID in `ADMIN_IDS` in the maintenance process. The actor is an audit assertion checked against that allowlist. OS and secret access are the authentication boundary. Restrict command access and retain operator logs. No HTTP or Telegram mutation endpoint exists.
+
+Feed one JSON record such as `{"SubscriptionID":"00000000-0000-4000-8000-000000000001","Actor":42,"Reason":"synthetic drill"}` on stdin. Use an internal subscription ID, never a bearer link. Keep reasons free of secrets. Use `docker compose run --rm -T bot -subscription-action suspend` with the same configuration and protected input. These commands apply pending migrations first. Use them only on a qualified schema.
+
+| Action | Required follow-up |
+| --- | --- |
+| `suspend` | Downloads stop at commit. Confirm master absence and node enforcement independently. Paid time continues and purchases cannot restore access. |
+| `restore` | Release the hold explicitly. Only a paid current grant can provision. |
+| `rotate-url` | Change public token only. Existing tunnels can continue. |
+| `replace-credentials` | Invalidate public token, queue old UUID removal and replace tunnel and private feed identities. Verify old UUID rejection on every node after sync. A held user remains held. |
+
+### Settlement recovery
+
+Configure `https://pay.crypt.bot/api` or `https://testnet-pay.crypt.bot/api` with the corresponding app ID and token. Never swap environments in the same ledger. Provider invoice uniqueness still spans the provider. Telegram policy is an unresolved launch risk. Disabling Crypto Pay also stops recovery for it.
+
+For pre-v9 active or expired invoices, compare the account, environment, order, owner, invoice ID, price, asset, term and payload against trusted historical records. Only after independent proof, a reviewed maintenance transaction may bind a blank `provider_account` once to the exact API base followed by `#` and the decimal app ID. Leave uncertain rows held. Historical paid or processing rows without applications need deliberate accounting review. Never manufacture an application to clear a warning.
+
+Check `settlement_review` for unseen invoices, mismatches and orders stuck in creating or uncertain. Reconcile under restricted access against provider history and the original reservation. Preserve evidence and record the disposition before marking resolved. An unmatched payment alone cannot establish entitlement. Ambiguous create results block a matching retry. If proven unissued, close that reservation under reviewed maintenance. If charged without a binding, require a reviewed ledger repair or refund, never another blind create. Inspect recovery again after restoring a database. Verify `settlement_evidence` and `payment_applications` against charges. A receipt is independent.
 
 ## Container operations
 
@@ -171,10 +178,18 @@ SELECT count(*) FILTER (WHERE panel_credentials IS NULL) AS unconverted, count(*
 SELECT state, count(*), min(updated_at) FROM payment_receipts GROUP BY state;
 SELECT status, last_sync_error IN ('configuration','transient') AS classified,
        count(*), min(next_sync_at) FROM node_clients GROUP BY 1,2;
-SELECT sync_status, count(*) FROM payment_applications GROUP BY sync_status;
+SELECT min(pending_since), count(*) FILTER (WHERE lease_until < now()) FROM node_clients;
+SELECT reason, count(*), min(reported_at) FROM settlement_review WHERE resolved_at IS NULL GROUP BY reason;
+SELECT status, count(*), min(check_after) FROM payments WHERE status IN ('active','expired','creating','uncertain') GROUP BY status;
 ```
 
 - **No access after payment**. Check active server count, inbound IDs, supported panel response and worker logs. A receipt and a working VPN configuration are separate outcomes. See [retry timing](architecture.md#provisioning-and-revocation).
 - **Missing receipt**. Inspect pending age and Telegram availability. Investigate `failed` and `uncertain` manually. Check subscription status with the owner before any manual contact. Never reapply the payment to resend a notification.
-- **No readiness**. Confirm database address, key version, migration errors, Telegram authentication and listener port. `GET /healthz` checks HTTP and a bounded database ping. It does not probe providers or tunnels.
+- **No readiness**. Confirm database address, key version, migration errors and listener port. `GET /healthz` checks HTTP and a bounded database ping. It does not probe providers or tunnels.
 - **Remote imports fail**. Check public DNS, HTTPS and proxy paths. A phone cannot reach the developer machine via its own localhost. Do not share real links in issue reports.
+
+## Private health and production checks
+
+Use `/livez` for listener liveness, `/healthz` for database readiness and `/workersz` for recent successful expiration and delivery passes. Check settlement, receipt and native node progress separately. Alert on stale workers, repeated configuration failures, overdue work (initial warning at five minutes), unexpected reviews and expired leases. Compose uses unless-stopped restart policies. A health check alone does not restart a hung process. Rehearse host recovery.
+
+Before launch, verify allowlists, hardened SSH, TLS renewal and certificate verification, least-privilege database and secret access, key rotation, encrypted backups and cold recovery. Keep management and diagnostics private. Expose only required HTTPS routes. Enforce per-source limits at the trusted edge in addition to the application's bounded concurrent requests. Suppress bearer paths, request bodies and sensitive SQL parameters in proxy, database and monitoring logs. Do not cache subscription responses.

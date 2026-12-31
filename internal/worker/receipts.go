@@ -9,7 +9,7 @@ import (
 	"vpn-bot/internal/repository"
 )
 
-// Both the checkout fast path and recovery use the same atomic claim.
+// Only the outbox worker sends committed receipts.
 type Receipts struct {
 	Store    repository.ReceiptStore
 	Payments repository.PaymentRepo
@@ -37,7 +37,7 @@ func (r Receipts) Notify(ctx context.Context, p model.Payment) func() {
 }
 
 func (r Receipts) Run(ctx context.Context) {
-	ticker := time.NewTicker(30 * time.Second)
+	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
 	for ctx.Err() == nil {
 		ids, err := r.Store.Pending(ctx)

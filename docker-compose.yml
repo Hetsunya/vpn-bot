@@ -20,8 +20,6 @@ services:
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     stop_grace_period: 3m
-    volumes:
-      - ./secrets:/app/secrets:ro
     environment:
       BOT_TOKEN: ${BOT_TOKEN}
       BOT_USERNAME: ${BOT_USERNAME:-}
@@ -30,7 +28,9 @@ services:
       MASTER_SUB_URL: ${MASTER_SUB_URL:-}
       PANEL_KEY: ${PANEL_KEY:-}
       PANEL_PREVIOUS_KEY: ${PANEL_PREVIOUS_KEY:-}
-      PANEL_PROFILES_FILE: ${PANEL_PROFILES_FILE:-}
+      MASTER_TOPOLOGY: ${MASTER_TOPOLOGY:-}
+      MASTER_TARGETS: ${MASTER_TARGETS:-}
+      CRYPTO_APP_ID: ${CRYPTO_APP_ID:-}
       ADMIN_IDS: ${ADMIN_IDS:-}
       PUBLIC_BASE_URL: ${PUBLIC_BASE_URL}
       CRYPTO_API_URL: ${CRYPTO_API_URL:-${CRYPTOBOT_API_URL:-}}
@@ -50,7 +50,7 @@ services:
         condition: service_healthy
     ports:
       - "127.0.0.1:${WEBHOOK_PORT:-8080}:8080"
-    restart: "on-failure:3"
+    restart: unless-stopped
 
 volumes:
   postgres_data:

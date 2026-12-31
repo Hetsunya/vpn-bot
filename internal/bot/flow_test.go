@@ -50,6 +50,8 @@ func TestTelegramPaymentRouting(t *testing.T) {
 	var queries, acks, edits, sends atomic.Int32
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
+		case "/getMe":
+			fmt.Fprint(w, `{"ok":true,"result":{"app_id":9}}`)
 		case "/getInvoices":
 			queries.Add(1)
 			fmt.Fprintf(w, `{"ok":true,"result":{"items":[{"invoice_id":123,"asset":"USDT","amount":"1","status":"active","payload":"%s"}]}}`, ref)
@@ -98,7 +100,9 @@ func TestTelegramPaymentRouting(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	reg, err := payment.NewRegistry(crypto.NewClient(api.URL, "test"))
+	provider := crypto.NewAccountClient(api.URL, "test", 9)
+	repo.p.Account = provider.Method().Account
+	reg, err := payment.NewRegistry(provider)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,7 +114,7 @@ func TestTelegramPaymentRouting(t *testing.T) {
 	command(42, "/start pay_"+ref)
 	command(43, "/start pay_"+ref)
 	command(43, "/admin")
-	b.nativeMaster = true
+
 	b.adminIDs = []int64{42}
 	command(42, "/admin")
 	for range 2 {

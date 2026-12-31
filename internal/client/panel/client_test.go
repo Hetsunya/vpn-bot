@@ -130,7 +130,7 @@ func TestGetAllInboundsReportsHTTPFailure(t *testing.T) {
 	}))
 	defer server.Close()
 	c := NewClientWithHTTPClient(server.URL, "u", "p", testHTTPClient(t))
-	_, err := c.GetAllInboundsContext(context.Background())
+	_, err := c.Targets(context.Background(), nil, nil)
 	if err == nil || !strings.Contains(err.Error(), "503") {
 		t.Fatalf("err=%v", err)
 	}
@@ -217,26 +217,16 @@ func TestUpdateAndInboundContract(t *testing.T) {
 	if err = p.UpdateClientContext(t.Context(), "u", info, 42, 128); err != nil {
 		t.Fatal(err)
 	}
-	if err = p.SyncClientInboundsContext(t.Context(), "u", info.InboundIDs, []int{2, 3}); err != nil {
+	if err = p.SyncClientInboundsContext(t.Context(), "u", info.InboundIDs, []int{2, 3}); err == nil {
+		t.Fatal("contraction allowed")
+	}
+	if err = p.SyncClientInboundsContext(t.Context(), "u", info.InboundIDs, []int{1, 2, 3}); err != nil {
 		t.Fatal(err)
 	}
-	if len(paths) != 2 || !strings.HasSuffix(paths[0], "/attach") || !strings.HasSuffix(paths[1], "/detach") {
+	if len(paths) != 1 || !strings.HasSuffix(paths[0], "/attach") {
 		t.Fatal(paths)
 	}
-	settings, err := p.GetInboundSettingsContext(t.Context(), 3)
-	if err != nil || settings.PublicKey != "pk" || settings.ServerIP != "127.0.0.1" || settings.ServerPort != 443 {
-		t.Fatal("invalid inbound", err)
-	}
 }
-
-// Reduced 3x-ui 3.13.5 response. The key, SNI and short ID are placeholders.
-const realityInbound = `{"success":true,"obj":{
-	"id":1,"enable":true,"port":443,"protocol":"vless",
-	"streamSettings":{"network":"tcp","security":"reality","realitySettings":{
-		"serverNames":["vpn.example"],"shortIds":["abcd"],"settings":{"publicKey":"public"}
-	}}
-}}`
-
 func TestAuthenticatedPanelSessionAndReality(t *testing.T) {
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -273,8 +263,6 @@ func TestAuthenticatedPanelSessionAndReality(t *testing.T) {
 				t.Error("numeric row id must not replace the VLESS UUID")
 			}
 			io.WriteString(w, `{"success":true}`)
-		case "/management/panel/api/inbounds/get/1":
-			io.WriteString(w, realityInbound)
 		default:
 			http.NotFound(w, r)
 		}
@@ -296,12 +284,7 @@ func TestAuthenticatedPanelSessionAndReality(t *testing.T) {
 	if err := c.UpdateClientContext(t.Context(), "existing", info, 456, 0); err != nil {
 		t.Fatal(err)
 	}
-	got, err := c.GetInboundSettingsContext(t.Context(), 1)
-	if err != nil || *got != (InboundSettings{"127.0.0.1", 443, "public", "vpn.example", "abcd"}) {
-		t.Fatalf("settings=%v err=%v", got, err)
-	}
 }
-
 func TestSessionTokenFailurePreventsMutation(t *testing.T) {
 	for _, body := range []string{`{"success":true,"obj":""}`, `{"success":false,"obj":"private"}`, `invalid`} {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

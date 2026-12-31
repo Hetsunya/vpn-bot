@@ -12,7 +12,6 @@ import (
 type ServerRepo interface {
 	Create(context.Context, *model.Server) error
 	GetAll(context.Context) ([]model.Server, error)
-	Locations(context.Context) ([]model.Server, error)
 }
 type serverRepo struct {
 	db  *pgxpool.Pool
@@ -58,17 +57,4 @@ func (r *serverRepo) GetAll(ctx context.Context) ([]model.Server, error) {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.Server, error) { return r.scan(row) })
-}
-
-// Locations is the public read path. It never loads panel credentials.
-func (r *serverRepo) Locations(ctx context.Context) ([]model.Server, error) {
-	rows, err := r.db.Query(ctx, "SELECT id,name,is_active FROM servers WHERE is_active ORDER BY id")
-	if err != nil {
-		return nil, err
-	}
-	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.Server, error) {
-		var s model.Server
-		err := row.Scan(&s.ID, &s.Name, &s.IsActive)
-		return s, err
-	})
 }

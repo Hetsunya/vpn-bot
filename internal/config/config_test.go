@@ -55,7 +55,10 @@ func TestLocalEnvironment(t *testing.T) {
 			t.Fatal("master URL not loaded", err)
 		}
 		t.Setenv("MASTER_SUB_URL", "")
-		t.Setenv("PANEL_KEY", "")
+		if _, err = Load(); err == nil {
+			t.Fatal("missing master accepted")
+		}
+		t.Setenv("MASTER_SUB_URL", "https://master.example/feed")
 		t.Setenv("BOT_USERNAME", "@ExampleBot")
 		t.Setenv("SUPPORT_URL", "https://t.me/support")
 		t.Setenv("CRYPTO_ENABLED", "false")
@@ -80,7 +83,12 @@ DB_USER=test
 DB_PASSWORD=test
 BOT_TOKEN=test
 CRYPTO_API_TOKEN=test
-CRYPTO_API_URL=https://example.invalid
+CRYPTO_API_URL=https://testnet-pay.crypt.bot/api
+CRYPTO_APP_ID=1
+MASTER_TOPOLOGY=combined
+MASTER_TARGETS=1=one.example:443
+MASTER_SUB_URL=https://master.example/feed
+PANEL_KEY=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
 DEFAULT_SUB_PRICE=1
 PUBLIC_BASE_URL=http://localhost:8080/`
 	if err := os.WriteFile(env, []byte(data), 0600); err != nil {
@@ -128,28 +136,13 @@ func TestComposeDatabaseAddress(t *testing.T) {
 		t.Fatal("Compose host, port or public URL override failed")
 	}
 }
-func TestPanelConfiguration(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "nodes.json")
-	env := map[string]string{"PANEL_PROFILES_FILE": path, "DEFAULT_SUB_PRICE": "1", "PUBLIC_BASE_URL": "http://localhost", "DB_HOST": "localhost", "DB_NAME": "db", "DB_USER": "test", "DB_PASSWORD": "test", "DB_PORT": "5432", "BOT_TOKEN": "test", "CRYPTO_ENABLED": "false"}
-	lookup := func(string) (string, bool) { return "", false }
-	for _, v := range []string{"", "private", "YWJj"} {
-		env["PANEL_KEY"] = v
-		if _, err := parse(env, lookup); err == nil || strings.Contains(err.Error(), "private") {
-			t.Fatal("unsafe key", err)
-		}
-	}
-	env["PANEL_KEY"] = base64.StdEncoding.EncodeToString(make([]byte, 32))
-	for _, scheme := range []string{"http", "https"} {
-		data := `{"east":{"url":"` + scheme + `://node.example","username":"u","password":"private"}}`
-		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
-			t.Fatal(err)
-		}
-		cfg, err := parse(env, lookup)
-		if scheme == "http" && (err == nil || strings.Contains(err.Error(), "private")) {
-			t.Fatal("unsafe remote URL", err)
-		}
-		if scheme == "https" && (err != nil || cfg.Profiles["east"].Username != "u") {
-			t.Fatal("profile unavailable", err)
+
+func TestNativeOnly(t *testing.T) {
+	base := map[string]string{"BOT_TOKEN": "t", "DB_NAME": "db", "DB_HOST": "db", "DB_USER": "u", "DB_PASSWORD": "p", "DB_PORT": "5432", "DEFAULT_SUB_PRICE": "1", "PUBLIC_BASE_URL": "https://vpn.test", "MASTER_TOPOLOGY": "combined", "MASTER_TARGETS": "1=one.example:443", "MASTER_SUB_URL": "https://master.example/feed", "PANEL_KEY": base64.StdEncoding.EncodeToString(make([]byte, 32)), "CRYPTO_API_URL": "https://testnet-pay.crypt.bot/api", "CRYPTO_API_TOKEN": "t", "CRYPTO_APP_ID": "1"}
+	for k, v := range map[string]string{"MASTER_SUB_URL": "", "PANEL_KEY": "bad", "MASTER_TOPOLOGY": "", "MASTER_TARGETS": "", "DEFAULT_SUB_TRAFFIC_GB": "100", "PUBLIC_BASE_URL": "http://vpn.test", "CRYPTO_APP_ID": "0", "CRYPTO_API_URL": "https://untrusted.test"} {
+		_, err := parse(base, func(key string) (string, bool) { return v, key == k })
+		if err == nil {
+			t.Errorf("accepted %s", k)
 		}
 	}
 }

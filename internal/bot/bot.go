@@ -32,24 +32,21 @@ type subscriptionReader interface {
 }
 
 type Bot struct {
-	profiles                 map[string]config.PanelProfile
-	media                    *bannerStore
-	refreshing               map[messageKey]bool
-	tb                       *telebot.Bot
-	subService               subscriptionReader
-	payService               *service.PaymentService
-	userRepo                 repository.UserRepo
-	serverRepo               repository.ServerRepo
-	nativeMaster             bool
+	media      *bannerStore
+	refreshing map[messageKey]bool
+	tb         *telebot.Bot
+	subService subscriptionReader
+	payService *service.PaymentService
+	userRepo   repository.UserRepo
+
 	adminIDs                 []int64
 	username, brand, support string
 	defaultPrice             decimal.Decimal
 	defaultDurationDays      int
-	traffic                  int64
-	mu                       sync.Mutex
-	handlers                 sync.WaitGroup
-	stopping                 bool
-	waitingForServer         map[int64]bool
+
+	mu       sync.Mutex
+	handlers sync.WaitGroup
+	stopping bool
 }
 
 func (b *Bot) getTariff(months int) (payment.Plan, bool) {
@@ -61,7 +58,7 @@ func (b *Bot) getTariff(months int) (payment.Plan, bool) {
 	return payment.Plan{}, false
 }
 
-func NewBot(cfg *config.Config, subs subscriptionReader, pay *service.PaymentService, users repository.UserRepo, servers repository.ServerRepo) (*Bot, error) {
+func NewBot(cfg *config.Config, subs subscriptionReader, pay *service.PaymentService, users repository.UserRepo) (*Bot, error) {
 	tb, err := telebot.NewBot(telebot.Settings{Client: &http.Client{Timeout: 20 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, Token: cfg.BotToken, Poller: &telebot.LongPoller{Timeout: 10 * time.Second}, OnError: func(error, telebot.Context) { log.Print("Telegram request or handler failed") }})
 	if err != nil {
 		return nil, err
@@ -74,8 +71,8 @@ func NewBot(cfg *config.Config, subs subscriptionReader, pay *service.PaymentSer
 	if err != nil {
 		return nil, err
 	}
-	return &Bot{nativeMaster: cfg.MasterSubURL != "", profiles: cfg.Profiles, media: newBannerStore(), refreshing: map[messageKey]bool{}, tb: tb, subService: subs, payService: pay, userRepo: users, serverRepo: servers, adminIDs: cfg.AdminIDs,
-		username: username, brand: tb.Me.FirstName, support: cfg.SupportURL, defaultPrice: price, defaultDurationDays: cfg.DefaultSubDurationDays, traffic: cfg.DefaultSubTrafficGB, waitingForServer: map[int64]bool{}}, nil
+	return &Bot{media: newBannerStore(), refreshing: map[messageKey]bool{}, tb: tb, subService: subs, payService: pay, userRepo: users, adminIDs: cfg.AdminIDs,
+		username: username, brand: tb.Me.FirstName, support: cfg.SupportURL, defaultPrice: price, defaultDurationDays: cfg.DefaultSubDurationDays}, nil
 }
 
 func (b *Bot) Start() {
@@ -87,9 +84,9 @@ func (b *Bot) registerHandlers() {
 	b.tb.Use(b.registerUser)
 	b.tb.Handle("/start", b.start)
 	b.tb.Handle("/admin", func(c telebot.Context) error { return b.navigate(c, "admin") })
-	b.tb.Handle("/cancel", func(c telebot.Context) error { return b.navigate(c, "cancel") })
+
 	b.tb.Handle(telebot.OnCallback, func(c telebot.Context) error { return b.navigate(c, c.Data()) })
-	b.tb.Handle(telebot.OnText, b.handleServerInput)
+
 }
 func (b *Bot) Stop() {
 	b.mu.Lock()
@@ -166,7 +163,7 @@ func (b *Bot) navigate(c telebot.Context, data string) error {
 		}
 	}
 	b.mu.Lock()
-	delete(b.waitingForServer, user)
+
 	if c.Callback() != nil {
 		delete(b.refreshing, messageKey{user, c.Message().ID})
 	}
@@ -216,7 +213,7 @@ func (b *Bot) navigate(c telebot.Context, data string) error {
 		return b.show(c, instructions(arg))
 	case "about":
 		return b.show(c, about(b.brand))
-	case "admin", "add_server", "stats", "cancel":
+	case "admin", "stats":
 		return b.admin(c, route)
 	}
 	return b.show(c, notice("Это меню устарело. Откройте главное меню."))
@@ -259,9 +256,6 @@ func (b *Bot) check(c telebot.Context, ref string) error {
 	}
 	if result.Status != model.Confirmed {
 		return b.displayInvoice(c, result.Payment, result.Status)
-	}
-	if result.Notified {
-		return nil
 	}
 	return b.navigate(c, "sub")
 }

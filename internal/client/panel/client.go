@@ -30,21 +30,10 @@ type Client struct {
 	token                    string
 }
 
-type Inbound struct {
-	ID     int
-	Remark string
-	Enable bool
-}
 type ClientInfo struct {
 	Client     map[string]any
 	InboundIDs []int
 }
-type InboundSettings struct {
-	ServerIP                string
-	ServerPort              int
-	PublicKey, SNI, ShortID string
-}
-type ClientTraffic struct{ Up, Down, Total, ExpiryTime int64 }
 
 func NewClient(base, username, password string) *Client {
 	jar, _ := cookiejar.New(nil)
@@ -211,7 +200,7 @@ func (c *Client) AddClientContext(ctx context.Context, ids []int, email, id, sub
 	if len(ids) == 0 {
 		return ErrPermanent
 	}
-	client := map[string]any{"email": email, "id": id, "subId": subID, "expiryTime": expiry, "totalGB": total, "enable": true}
+	client := map[string]any{"email": email, "id": id, "subId": subID, "reset": 0, "resetDay": 0, "resetWeekday": 0, "expiryTime": expiry, "totalGB": total, "enable": true}
 	return c.request(ctx, "add client", "clients/add", map[string]any{"client": client, "inboundIds": ids}, nil)
 }
 
@@ -241,66 +230,33 @@ func (c *Client) UpdateClientContext(ctx context.Context, email string, info *Cl
 			return ErrPermanent
 		}
 	}
+	for _, k := range []string{"reset", "resetDay", "resetWeekday", "resetMax", "limitIp", "limitHwid"} {
+		fields[k] = 0
+	}
+	fields["trafficReset"] = "never"
 	fields["expiryTime"], fields["totalGB"], fields["enable"] = expiry, total, true
 	return c.request(ctx, "update client", "clients/update/"+url.PathEscape(email), fields, nil)
 }
 func (c *Client) SyncClientInboundsContext(ctx context.Context, email string, current, target []int) error {
-	for _, change := range []struct {
-		action      string
-		from, minus []int
-	}{{"attach", target, current}, {"detach", current, target}} {
-		var ids []int
-		for _, id := range change.from {
-			if !slices.Contains(change.minus, id) {
-				ids = append(ids, id)
-			}
-		}
-		if len(ids) > 0 {
-			if err := c.request(ctx, change.action, "clients/"+url.PathEscape(email)+"/"+change.action, map[string]any{"inboundIds": ids}, nil); err != nil {
-				return err
-			}
+	if len(target) == 0 {
+		return ErrPermanent
+	}
+	for _, id := range current {
+		if !slices.Contains(target, id) {
+			return ErrPermanent
 		}
 	}
-	return nil
+	var add []int
+	for _, id := range target {
+		if !slices.Contains(current, id) {
+			add = append(add, id)
+		}
+	}
+	if len(add) == 0 {
+		return nil
+	}
+	return c.request(ctx, "attach", "clients/"+url.PathEscape(email)+"/attach", map[string]any{"inboundIds": add}, nil)
 }
 func (c *Client) DeleteClientContext(ctx context.Context, email string) error {
 	return c.request(ctx, "delete client", "clients/del/"+url.PathEscape(email), nil, nil)
-}
-func (c *Client) GetAllInboundsContext(ctx context.Context) ([]Inbound, error) {
-	var inbounds []Inbound
-	err := c.request(ctx, "list inbounds", "inbounds/list", nil, &inbounds)
-	return inbounds, err
-}
-func (c *Client) GetInboundSettingsContext(ctx context.Context, id int) (*InboundSettings, error) {
-	var data struct {
-		Port           int
-		StreamSettings json.RawMessage
-	}
-	if err := c.request(ctx, "get inbound", fmt.Sprintf("inbounds/get/%d", id), nil, &data); err != nil {
-		return nil, err
-	}
-	raw := data.StreamSettings
-	var encoded string
-	if json.Unmarshal(raw, &encoded) == nil {
-		raw = []byte(encoded)
-	}
-	var stream struct {
-		RealitySettings struct {
-			PublicKey             string
-			Settings              struct{ PublicKey string }
-			ServerNames, ShortIDs []string
-		}
-	}
-	if json.Unmarshal(raw, &stream) != nil {
-		return nil, ErrPermanent
-	}
-	r := stream.RealitySettings
-	if r.Settings.PublicKey != "" {
-		r.PublicKey = r.Settings.PublicKey
-	}
-	u, err := url.Parse(c.base)
-	if err != nil || u.Hostname() == "" || data.Port <= 0 || data.Port > 65535 || r.PublicKey == "" || len(r.ServerNames) == 0 || r.ServerNames[0] == "" || len(r.ShortIDs) == 0 {
-		return nil, fmt.Errorf("%w: incomplete REALITY settings", ErrPermanent)
-	}
-	return &InboundSettings{u.Hostname(), data.Port, r.PublicKey, r.ServerNames[0], r.ShortIDs[0]}, nil
 }

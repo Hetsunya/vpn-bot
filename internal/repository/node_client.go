@@ -3,151 +3,123 @@ package repository
 import (
 	"context"
 	"errors"
-	"fmt"
-	"time"
-
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"vpn-bot/internal/model"
+	"time"
 )
 
-type NodeJob struct {
-	Client    model.NodeClient
-	ExpiresAt time.Time
+type DeliveryStore struct{ DB *pgxpool.Pool }
+type Job struct {
+	ID, Email, UUID, NativeID, Owner string
+	ServerID                         int
+	Revision                         int64
+	Expiry                           time.Time
+	Remove                           bool
+	Failures                         int
 }
 
-type NodeClientRepo interface {
-	Ensure(context.Context, *model.NodeClient) (*model.NodeClient, error)
-	GetBySubscription(context.Context, string) ([]model.NodeClient, error)
-	GetPending(context.Context, int) ([]NodeJob, error)
-	UpdateSync(context.Context, *model.NodeClient, error, string) error
-	Claim(context.Context, *model.NodeClient, time.Time) (bool, error)
-	ScheduleMissing(context.Context, int) (int, error)
-	RefreshApplications(context.Context) error
-}
+var ErrSuperseded = errors.New("delivery intent or lease changed")
 
-type nodeClientRepo struct{ db *pgxpool.Pool }
-
-func NewNodeClientRepo(db *pgxpool.Pool) NodeClientRepo { return &nodeClientRepo{db: db} }
-
-const nodeClientColumns = `id,subscription_id,server_id,client_email,panel_client_id,status,sync_attempts,COALESCE(last_sync_error,''),COALESCE(config_uri,''),provisioned_at,revoked_at`
-
-func (r *nodeClientRepo) Ensure(ctx context.Context, n *model.NodeClient) (*model.NodeClient, error) {
-	got, err := scanNodeClientRow(r.db.QueryRow(ctx, `INSERT INTO node_clients(subscription_id,server_id,client_email,panel_client_id,status) VALUES($1,$2,$3,$4,'pending') ON CONFLICT(subscription_id,server_id) DO UPDATE SET updated_at=NOW() RETURNING `+nodeClientColumns, n.SubscriptionID, n.ServerID, n.ClientEmail, n.PanelClientID))
-	if err != nil {
-		return nil, fmt.Errorf("ensure node client: %w", err)
+// Claim one due job. Expired leases are recovered without modifying paid intent.
+// Reserve regular turns for oldest due work even during a revocation storm.
+func (d *DeliveryStore) Claim(ctx context.Context, fair bool) (*Job, error) {
+	j := Job{Owner: uuid.NewString()}
+	err := d.DB.QueryRow(ctx, `WITH due AS (
+ SELECT n.id,s.expires_at FROM node_clients n JOIN subscriptions s ON n.subscription_id=s.id
+ JOIN servers v ON v.id=n.server_id AND v.is_active
+ WHERE n.next_sync_at<=now() AND (n.lease_until IS NULL OR n.lease_until<=now())
+ AND ((n.status IN ('revoking','revoked') AND (NOT s.is_active OR s.suspended OR s.panel_client_id<>n.panel_client_id))
+ OR (n.status NOT IN ('revoking','revoked') AND s.is_active AND NOT s.suspended AND s.status='active'
+ AND s.expires_at>timezone('UTC',now()) AND s.panel_client_id=n.panel_client_id))
+ ORDER BY CASE WHEN $1 THEN 0 WHEN n.status='revoking' THEN 0 WHEN desired_revision<>delivered_revision THEN 1 ELSE 2 END,
+ n.next_sync_at,n.id LIMIT 1 FOR UPDATE OF n SKIP LOCKED)
+ UPDATE node_clients n SET lease_owner=$2,lease_until=now()+interval '2 minutes',sync_attempts=sync_attempts+1
+ FROM due WHERE n.id=due.id RETURNING n.id,n.server_id,n.client_email,n.panel_client_id,coalesce(n.native_id,''),n.desired_revision,due.expires_at,n.status IN ('revoking','revoked'),n.consecutive_failures`, fair, j.Owner).Scan(&j.ID, &j.ServerID, &j.Email, &j.UUID, &j.NativeID, &j.Revision, &j.Expiry, &j.Remove, &j.Failures)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
 	}
-	return got, nil
-}
-func (r *nodeClientRepo) GetBySubscription(ctx context.Context, subscriptionID string) ([]model.NodeClient, error) {
-	rows, err := r.db.Query(ctx, `SELECT `+nodeClientColumns+` FROM node_clients WHERE subscription_id=$1 ORDER BY server_id`, subscriptionID)
-	if err != nil {
-		return nil, fmt.Errorf("get node clients: %w", err)
-	}
-	return pgx.CollectRows(rows, collectNode)
-}
-
-func collectNode(row pgx.CollectableRow) (model.NodeClient, error) {
-	n, err := scanNodeClientRow(row)
-	if err != nil {
-		return model.NodeClient{}, err
-	}
-	return *n, nil
-}
-
-func (r *nodeClientRepo) GetPending(ctx context.Context, limit int) ([]NodeJob, error) {
-	rows, err := r.db.Query(ctx, `SELECT n.id,n.subscription_id,n.server_id,n.client_email,n.panel_client_id,n.status,n.sync_attempts,s.expires_at
- FROM node_clients n JOIN subscriptions s ON s.id=n.subscription_id JOIN servers v ON v.id=n.server_id
- WHERE n.status<>'revoked' AND n.next_sync_at<=now() AND (
- (n.status='revoking' AND NOT s.is_active) OR
- (n.status<>'revoking' AND v.is_active AND s.is_active AND s.status='active' AND s.expires_at>now()))
- ORDER BY n.next_sync_at,n.id LIMIT $1`, limit)
 	if err != nil {
 		return nil, err
 	}
-	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (NodeJob, error) {
-		var j NodeJob
-		n := &j.Client
-		err := row.Scan(&n.ID, &n.SubscriptionID, &n.ServerID, &n.ClientEmail, &n.PanelClientID, &n.Status, &n.SyncAttempts, &j.ExpiresAt)
-		return j, err
+	return &j, nil
+}
+func (d *DeliveryStore) Current(ctx context.Context, j *Job) error {
+	var ok bool
+	err := d.DB.QueryRow(ctx, `SELECT EXISTS(SELECT FROM node_clients n JOIN subscriptions s ON s.id=n.subscription_id
+ JOIN servers v ON v.id=n.server_id AND v.is_active
+ WHERE n.id=$1 AND n.lease_owner=$2 AND n.desired_revision=$3 AND n.lease_until>clock_timestamp()+interval '20 seconds'
+ AND ($4 OR (s.is_active AND s.status='active' AND NOT s.suspended AND s.expires_at>timezone('UTC',clock_timestamp()))))`, j.ID, j.Owner, j.Revision, j.Remove).Scan(&ok)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return ErrSuperseded
+	}
+	return nil
+}
+func (d *DeliveryStore) Remember(ctx context.Context, j *Job, native string) error {
+	tag, err := d.DB.Exec(ctx, `UPDATE node_clients SET native_id=$1 WHERE id=$2 AND lease_owner=$3 AND desired_revision=$4 AND native_id IS NULL`, native, j.ID, j.Owner, j.Revision)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return ErrSuperseded
+	}
+	return nil
+}
+
+// Finish never overwrites newer intent. Even an uncertain delete must be
+// followed by a fresh lookup. A replacement has a separate old-UUID delete pass.
+func (d *DeliveryStore) Finish(ctx context.Context, j *Job, category, uri, policy string, delay time.Duration) error {
+	return pgx.BeginFunc(ctx, d.DB, func(tx pgx.Tx) error {
+		var current, owned, replace, active bool
+		err := tx.QueryRow(ctx, `SELECT coalesce(n.desired_revision=$3 AND n.lease_until>clock_timestamp(),false),coalesce(n.lease_owner=$2,false),
+ n.panel_client_id<>s.panel_client_id,s.is_active AND NOT s.suspended
+ FROM node_clients n JOIN subscriptions s ON n.subscription_id=s.id WHERE n.id=$1 FOR UPDATE OF n`, j.ID, j.Owner, j.Revision).Scan(&current, &owned, &replace, &active)
+		if err != nil {
+			return err
+		}
+		if !owned || !current || category == "superseded" {
+			_, err = tx.Exec(ctx, `UPDATE node_clients SET next_sync_at=now(),pending_since=coalesce(pending_since,now()),
+ lease_owner=CASE WHEN $2 THEN NULL ELSE lease_owner END,lease_until=CASE WHEN $2 THEN NULL ELSE lease_until END WHERE id=$1`, j.ID, owned)
+			return err
+		}
+		if category != "" {
+			_, err = tx.Exec(ctx, `UPDATE node_clients SET lease_owner=NULL,lease_until=NULL,status=CASE WHEN $2 THEN 'revoking' ELSE 'retry' END,
+ last_sync_error=$3,config_uri=CASE WHEN $3='transient' THEN config_uri END,
+ consecutive_failures=consecutive_failures+1,pending_since=coalesce(pending_since,now()),
+ next_sync_at=now()+$4::interval,updated_at=now() WHERE id=$1`, j.ID, j.Remove, category, delay)
+			return err
+		}
+		if j.Remove {
+			_, err = tx.Exec(ctx, `UPDATE node_clients n SET lease_owner=NULL,lease_until=NULL,
+ status=CASE WHEN $2 THEN 'pending' ELSE 'revoked' END,panel_client_id=s.panel_client_id,
+ native_id=CASE WHEN $3 THEN NULL ELSE native_id END,config_uri=NULL,validated_at=NULL,delivered_until=NULL,catalog_id=NULL,
+ delivered_revision=CASE WHEN $2 THEN 0 ELSE desired_revision END,revoked_at=now(),last_sync_error=NULL,
+ consecutive_failures=0,pending_since=CASE WHEN $2 THEN now() END,updated_at=now(),
+ next_sync_at=CASE WHEN $2 THEN now() ELSE now()+interval '1 day' END
+ FROM subscriptions s WHERE n.id=$1 AND s.id=n.subscription_id`, j.ID, replace && active, replace)
+			return err
+		}
+		if uri == "" {
+			return errors.New("empty delivery")
+		}
+		_, err = tx.Exec(ctx, `UPDATE node_clients SET lease_owner=NULL,lease_until=NULL,status='provisioned',config_uri=$2,
+ validated_at=now(),delivered_until=$3,delivered_revision=desired_revision,catalog_id=$4,
+ revoked_at=NULL,provisioned_at=now(),last_sync_error=NULL,consecutive_failures=0,pending_since=NULL,
+ updated_at=now(),next_sync_at=now()+interval '1 hour' WHERE id=$1`, j.ID, uri, j.Expiry, policy)
+		return err
 	})
 }
-
-// Claim leases one attempt without holding a transaction across HTTP calls.
-// Expiry and renewal can supersede an in-flight job.
-func (r *nodeClientRepo) Claim(ctx context.Context, n *model.NodeClient, expiry time.Time) (bool, error) {
-	tag, err := r.db.Exec(ctx, `UPDATE node_clients n SET next_sync_at=now()+interval '3 minutes',sync_attempts=sync_attempts+1
- FROM subscriptions s WHERE n.id=$1 AND n.subscription_id=s.id AND s.expires_at=$2 AND n.status=$3 AND n.sync_attempts=$4
- AND n.next_sync_at<=now() AND ((n.status='revoking' AND NOT s.is_active) OR
- (n.status NOT IN ('revoking','revoked') AND s.is_active AND s.status='active' AND s.expires_at>now()
- AND EXISTS (SELECT 1 FROM servers v WHERE v.id=n.server_id AND v.is_active)))`, n.ID, expiry, n.Status, n.SyncAttempts)
-	if tag.RowsAffected() == 1 {
-		n.SyncAttempts++
-		return true, nil
-	}
-	return false, err
+func (d *DeliveryStore) Oldest(ctx context.Context) (time.Duration, error) {
+	var seconds float64
+	err := d.DB.QueryRow(ctx, "SELECT coalesce(extract(epoch from now()-min(pending_since)),0) FROM node_clients WHERE pending_since IS NOT NULL").Scan(&seconds)
+	return time.Duration(seconds * float64(time.Second)), err
 }
 
-func (r *nodeClientRepo) UpdateSync(ctx context.Context, n *model.NodeClient, syncErr error, configURI string) error {
-	status := "provisioned"
-	if n.Status == "revoking" {
-		status = "revoked"
-	}
-	var msg any
-	if syncErr != nil {
-		status = "retry"
-		if n.Status == "revoking" {
-			status = "revoking"
-		}
-		msg = syncErr.Error()
-	}
-	tag, err := r.db.Exec(ctx, `UPDATE node_clients SET status=$1::varchar,last_sync_error=$2,
- config_uri=CASE WHEN $3='' THEN config_uri ELSE $3 END,
- provisioned_at=CASE WHEN $1='provisioned' THEN now() ELSE provisioned_at END,
- revoked_at=CASE WHEN $1='revoked' THEN now() WHEN $1='provisioned' THEN NULL ELSE revoked_at END,
- next_sync_at=now()+CASE WHEN $2::text IS NULL THEN interval '1 hour'
- WHEN $2='configuration' THEN interval '6 hours'
- ELSE interval '1 minute' * least(60,power(2,least(consecutive_failures,6))) END,
- consecutive_failures=CASE WHEN $2 IS NULL THEN 0 ELSE consecutive_failures+1 END,updated_at=now()
- WHERE id=$4 AND status=$5 AND sync_attempts=$6 AND next_sync_at>now()`, status, msg, configURI, n.ID, n.Status, n.SyncAttempts)
-	if err == nil && tag.RowsAffected() == 0 {
-		return errors.New("node operation superseded")
-	}
+func (d *DeliveryStore) SchedulePolicy(ctx context.Context, policy string) error {
+	_, err := d.DB.Exec(ctx, `UPDATE node_clients SET next_sync_at=now(),pending_since=coalesce(pending_since,now())
+ WHERE catalog_id IS DISTINCT FROM $1 AND status='provisioned'`, policy)
 	return err
-}
-
-func (r *nodeClientRepo) ScheduleMissing(ctx context.Context, limit int) (int, error) {
-	tag, err := r.db.Exec(ctx, `INSERT INTO node_clients(subscription_id,server_id,client_email,panel_client_id)
- SELECT s.id,v.id,'sub_'||s.id::text||'_n'||v.id,s.panel_client_id
- FROM subscriptions s CROSS JOIN servers v
- WHERE s.is_active AND s.status='active' AND s.expires_at>now() AND v.is_active
- AND NOT EXISTS (SELECT 1 FROM node_clients n WHERE n.subscription_id=s.id AND n.server_id=v.id)
- ORDER BY s.id,v.id LIMIT $1 ON CONFLICT(subscription_id,server_id) DO NOTHING`, limit)
-	return int(tag.RowsAffected()), err
-}
-
-// Applications describe current access for a live subscription. Keep expired history intact.
-func (r *nodeClientRepo) RefreshApplications(ctx context.Context) error {
-	_, err := r.db.Exec(ctx, `WITH access AS (
- SELECT s.id,CASE WHEN count(v.id)>0 AND count(v.id)=count(n.id) THEN 'synced' ELSE 'retry' END AS state
- FROM subscriptions s LEFT JOIN servers v ON v.is_active
- LEFT JOIN node_clients n ON n.subscription_id=s.id AND n.server_id=v.id AND n.status='provisioned' AND n.config_uri IS NOT NULL
- WHERE s.is_active AND s.status='active' AND s.expires_at>now() GROUP BY s.id)
- UPDATE payment_applications p SET sync_status=a.state,
- last_sync_error=CASE WHEN a.state='retry' THEN 'node synchronization pending' END,
- synced_at=CASE WHEN a.state='synced' THEN now() END
- FROM access a WHERE p.subscription_id=a.id AND p.sync_status<>a.state`)
-	return err
-}
-
-func scanNodeClientRow(row pgx.Row) (*model.NodeClient, error) {
-	n := &model.NodeClient{}
-	err := row.Scan(&n.ID, &n.SubscriptionID, &n.ServerID, &n.ClientEmail, &n.PanelClientID, &n.Status, &n.SyncAttempts, &n.LastSyncError, &n.ConfigURI, &n.ProvisionedAt, &n.RevokedAt)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, ErrNotFound
-	}
-	if err != nil {
-		return nil, fmt.Errorf("scan node client: %w", err)
-	}
-	return n, nil
 }

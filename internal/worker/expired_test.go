@@ -2,58 +2,36 @@ package worker
 
 import (
 	"context"
-	"errors"
 	"testing"
 	"time"
 )
 
-type batch struct {
-	cancel    context.CancelFunc
-	limit     int
-	scheduled bool
-}
+type blocked struct{ started, expired chan struct{} }
 
-func (b *batch) DisableExpiredSubscriptions(context.Context) (int, error) {
-	return 1, errors.New("one row failed")
+func (b blocked) DisableExpiredSubscriptions(ctx context.Context) (int, error) {
+	close(b.expired)
+	<-ctx.Done()
+	return 0, ctx.Err()
 }
-func (b *batch) SyncActiveSubscriptions(context.Context) (int, error) {
-	b.scheduled = true
-	return 0, nil
+func (b blocked) ReconcilePending(ctx context.Context, _ int) (int, error) {
+	close(b.started)
+	<-ctx.Done()
+	return 0, ctx.Err()
 }
-func (b *batch) ReconcilePending(_ context.Context, limit int) (int, error) {
-	b.limit = limit
-	b.cancel()
-	return 0, nil
-}
-func TestWorkerIsBoundedAndStops(t *testing.T) {
+func TestExpirationIndependent(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	b := &batch{cancel: cancel}
-	done := make(chan struct{})
-	go func() { RunSubscriptions(ctx, b); close(done) }()
+	b := blocked{make(chan struct{}), make(chan struct{})}
+	var h Health
+	go h.Deliver(ctx, b, nil)
+	<-b.started
+	go h.Expire(ctx, b, nil)
 	select {
-	case <-done:
-		if !b.scheduled || b.limit != 100 {
-			t.Fatal("skipped or unbounded retry")
-		}
+	case <-b.expired:
 	case <-time.After(time.Second):
-		t.Fatal("worker ignored cancellation")
+		t.Fatal("expiration blocked by delivery")
 	}
-}
-
-type cancelledBatch struct{ batch }
-
-func (b *cancelledBatch) DisableExpiredSubscriptions(context.Context) (int, error) {
-	b.cancel()
-	return 0, context.Canceled
-}
-
-func TestCancellationStopsBetweenPhases(t *testing.T) {
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	b := &cancelledBatch{batch{cancel: cancel}}
-	RunSubscriptions(ctx, b)
-	if b.scheduled || b.limit != 0 {
-		t.Fatal("queued work during shutdown")
+	if h.Fresh() {
+		t.Fatal("reported stale workers as healthy")
 	}
 }

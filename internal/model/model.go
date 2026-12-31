@@ -38,23 +38,9 @@ type Subscription struct {
 	TariffDays        int       `db:"tariff_days"`
 }
 
-// NodeClient is the independently provisioned 3x-ui identity for one
-// subscription on one server. Its status is the durable retry/revocation state.
-type NodeClient struct {
-	ID             string     `db:"id"`
-	SubscriptionID string     `db:"subscription_id"`
-	ServerID       int        `db:"server_id"`
-	ClientEmail    string     `db:"client_email"`
-	PanelClientID  string     `db:"panel_client_id"`
-	Status         string     `db:"status"`
-	SyncAttempts   int        `db:"sync_attempts"`
-	LastSyncError  string     `db:"last_sync_error"`
-	ConfigURI      string     `db:"config_uri"`
-	ProvisionedAt  *time.Time `db:"provisioned_at"`
-	RevokedAt      *time.Time `db:"revoked_at"`
-}
-
 type Payment struct {
+	Account      string
+	OrderVersion int
 	ID           string          `db:"id"`
 	Provider     string          `db:"provider"`
 	UserTgID     int64           `db:"user_tg_id"`
@@ -92,17 +78,13 @@ type PaymentConfirmation struct {
 // PaymentApplication is the durable boundary between a confirmed payment and
 // eventual access provisioning. A payment has at most one application.
 type PaymentApplication struct {
-	PaymentID        string
-	InvoiceMessageID int
-	Subscription     Subscription
-	CreateClient     bool
-	SyncStatus       string
-	SyncAttempts     int
-	LastSyncError    string
+	PaymentID    string
+	Subscription Subscription
 }
 
 func (s *Subscription) Renew(now time.Time, days int) {
-	base := s.ExpiresAt
+	now = now.UTC()
+	base := s.ExpiresAt.UTC()
 	if !base.After(now) {
 		base = now
 	}

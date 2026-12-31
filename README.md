@@ -6,11 +6,13 @@ A Go service for selling renewable VPN access through a Russian-language Telegra
 
 - Private Telegram menus, six embedded banners, manual invoice checks, return links, an optional signed webhook and administrator controls.
 - Provider-independent checkout with a Crypto Pay adapter. PostgreSQL records the grant and queues a receipt in one transaction. Retryable node work runs independently of message delivery.
-- One [native 3x-ui master](docs/operations.md#native-controller) distributes a client across locations. PostgreSQL stores encrypted controller credentials and a verified VLESS/REALITY snapshot behind the original subscription URL. Independent panels remain supported for existing installations.
+- One [native 3x-ui master](docs/operations.md#native-controller) distributes a client across locations. PostgreSQL stores encrypted controller credentials and a verified VLESS/REALITY snapshot behind the original subscription URL. Independent provisioning is retired. The controller handles remote synchronization. Go delivers business intent through a separate leased job.
 
 `cmd/bot` wires a modular monolith. Telegram and HTTP handlers call services that use PostgreSQL repositories and external adapters. See the [architecture and checkout flow](docs/architecture.md) for diagrams, table relationships, adapter contracts and worker behavior.
 
 The project uses Go 1.27.5, telebot v3, pgx v5, PostgreSQL 16, Docker Buildx and Docker Compose. CI reads the Go version from [go.mod](go.mod).
+
+**Commercial launch remains blocked.** Crypto Pay is retained by decision. Telegram digital payment policy remains unresolved. Review the [audit register](docs/architecture-audit.md) and [implementation log](docs/stage-4.1-progress.md) before rollout.
 
 ## Quick start
 
@@ -22,27 +24,31 @@ From the repository root in PowerShell, create a local file only if absent.
 if (!(Test-Path .env)) { Copy-Item .env.example .env }
 ```
 
-Set `BOT_TOKEN`, a unique `DB_PASSWORD` and `CRYPTO_ENABLED=false` for a first run without checkout. The sample provider URL is **live**. To test payments, follow the [testnet instructions](TESTING.md#local-checkout-test-without-a-public-webhook). Review [configuration and panel setup](docs/operations.md#configuration) before adding nodes.
-
-**Upgrading an existing installation?** Back up first. Migration 7 preserves plaintext server records for explicit [offline encryption](docs/operations.md#panel-credentials). Normal startup refuses unconverted records. Keep your original Compose project name and database volume.
+Set `BOT_TOKEN`, a unique `DB_PASSWORD` and `CRYPTO_ENABLED=false` to work without checkout. Configure `PANEL_KEY`, `MASTER_SUB_URL`, `MASTER_TOPOLOGY` and `MASTER_TARGETS` using the [controller guide](docs/operations.md#native-controller). The provider sample URL is live. Use [isolated tests](TESTING.md). For an existing installation read the [upgrade and rollback gate](docs/operations.md#stage-41-upgrade-gate) first. Preserve the published origin, database volume and Compose project.
 
 ### Docker Compose
 
 ```powershell
 docker compose config --quiet
-docker compose up --build -d --wait
+docker compose build bot
+docker compose up -d --wait postgres
+# Empty database only, using protected controller JSON on stdin
+Get-Content -Raw $controllerFile | docker compose run --rm -T bot -init-controller
+docker compose up -d --wait
 docker compose ps
 Invoke-WebRequest http://localhost:8080/healthz
 docker compose logs -f bot
 ```
 
-Expect HTTP 204 after the bot initializes and PostgreSQL responds. The development stack publishes HTTP on loopback only. PostgreSQL stays on the Compose network. See [operations](docs/operations.md) for logs, restarts, backup and recovery. The [release guide](docs/deployment.md) covers GHCR, the release overlay, HTTPS and rollback. Nothing deploys to a VPS automatically.
+Expect HTTP 204 when the listener and PostgreSQL respond. Check /workersz separately. The development stack publishes HTTP on loopback only. PostgreSQL stays on the Compose network. See [operations](docs/operations.md) for logs, restarts, backup and recovery. The [release guide](docs/deployment.md) covers GHCR, the release overlay, HTTPS and rollback. Nothing deploys to a VPS automatically.
 
 ### Local Go
 
 Install the declared Go toolchain and provide a separate PostgreSQL 16 database with schema ownership. Set `DB_HOST=localhost` and match the database credentials. Compose always uses `postgres:5432` internally. Stop any other poller using the same token.
 
 ```powershell
+# On an empty database, first supply the same protected controller JSON
+Get-Content -Raw $controllerFile | go run ./cmd/bot -init-controller
 go run ./cmd/bot
 ```
 
