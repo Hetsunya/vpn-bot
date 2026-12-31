@@ -3,9 +3,7 @@ package service
 import (
 	"context"
 	"errors"
-	"net/url"
 	"time"
-	"vpn-bot/internal/model"
 	"vpn-bot/internal/repository"
 )
 
@@ -22,14 +20,6 @@ type Access struct {
 	TrafficGB              int64
 }
 
-func usable(n model.NodeClient) bool {
-	if n.Status != "provisioned" {
-		return false
-	}
-	u, err := url.Parse(n.ConfigURI)
-	return err == nil && u.Scheme == "vless" && u.User != nil && u.User.Username() != "" && u.Hostname() != ""
-}
-
 // Access reads the same persisted provisioning state as the subscription endpoint.
 // It never requires the panel to be online and exposes only public node names.
 func (s *SubscriptionService) Access(ctx context.Context, user int64) (Access, error) {
@@ -42,6 +32,7 @@ func (s *SubscriptionService) Access(ctx context.Context, user int64) (Access, e
 	if err != nil && !errors.Is(err, repository.ErrNotFound) {
 		return a, err
 	}
+	var links []string
 	ready := map[int]bool{}
 	retry := map[int]bool{}
 	if sub != nil {
@@ -54,7 +45,11 @@ func (s *SubscriptionService) Access(ctx context.Context, user int64) (Access, e
 				return Access{}, err
 			}
 			for _, n := range nodes {
-				ready[n.ServerID] = usable(n)
+				if s.master != nil && n.ServerID == s.master.id {
+					links = s.links(n)
+				} else {
+					ready[n.ServerID] = len(s.links(n)) > 0
+				}
 				retry[n.ServerID] = n.Status == "retry"
 			}
 		}
@@ -63,8 +58,19 @@ func (s *SubscriptionService) Access(ctx context.Context, user int64) (Access, e
 		if !srv.IsActive {
 			continue
 		}
-		a.Locations = append(a.Locations, Location{srv.Name, ready[srv.ID]})
 		a.Retry = a.Retry || retry[srv.ID]
+		if s.master != nil {
+			if srv.ID == s.master.id {
+				a.Locations = s.master.locations(links)
+				for _, loc := range a.Locations {
+					if loc.Ready {
+						a.Ready++
+					}
+				}
+			}
+			continue
+		}
+		a.Locations = append(a.Locations, Location{srv.Name, ready[srv.ID]})
 		if ready[srv.ID] {
 			a.Ready++
 		}

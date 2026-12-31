@@ -45,6 +45,17 @@ func TestLocalEnvironment(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(Root(), "migrations", "00001_init_schema.up.sql")); err != nil {
 			t.Fatal(err)
 		}
+		t.Setenv("MASTER_SUB_URL", "http://master.example/private")
+		if _, err = Load(); err == nil || !strings.Contains(err.Error(), "MASTER_SUB_URL") || strings.Contains(err.Error(), "private") {
+			t.Fatal("unsafe master URL")
+		}
+		t.Setenv("MASTER_SUB_URL", "https://master.example/feed")
+		t.Setenv("PANEL_KEY", base64.StdEncoding.EncodeToString(make([]byte, 32)))
+		if cfg, err = Load(); err != nil || cfg.MasterSubURL != "https://master.example/feed" {
+			t.Fatal("master URL not loaded", err)
+		}
+		t.Setenv("MASTER_SUB_URL", "")
+		t.Setenv("PANEL_KEY", "")
 		t.Setenv("BOT_USERNAME", "@ExampleBot")
 		t.Setenv("SUPPORT_URL", "https://t.me/support")
 		t.Setenv("CRYPTO_ENABLED", "false")

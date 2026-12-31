@@ -16,6 +16,9 @@ func (b *Bot) admin(c telebot.Context, route string) error {
 	if !b.isAdmin(user) {
 		return b.show(c, notice("Доступ запрещён."))
 	}
+	if b.nativeMaster && route != "stats" {
+		return b.show(c, screen{Text: "<b>Управление сервисом</b>\n<i>Локации управляются через панель.</i>", Rows: []row{{action("Статистика", "stats")}, {home()}}})
+	}
 	switch route {
 	case "add_server":
 		b.mu.Lock()
@@ -56,7 +59,7 @@ func (b *Bot) handleServerInput(c telebot.Context) error {
 	waiting := b.waitingForServer[user]
 	delete(b.waitingForServer, user)
 	b.mu.Unlock()
-	if !b.isAdmin(user) || !waiting {
+	if b.nativeMaster || !b.isAdmin(user) || !waiting {
 		return nil
 	}
 	server, err := b.serverInput(c.Text())
