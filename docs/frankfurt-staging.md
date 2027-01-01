@@ -1,5 +1,7 @@
 # Frankfurt staging
 
+**Historical Stage 2 evidence.** For current state and procedures use [Stage 4.3](stage-4.3.md), [paired ingress](operations.md#device-guide-ingress) and [release and rollback](staging-release.md).
+
 One temporary host runs the bot, PostgreSQL, nginx and 3x-ui. This is a manual staging rollout. Stage 2 was conditionally accepted for [multi-node staging](amsterdam-staging.md). Keep payments on testnet. Keep the host address, management path, passwords, customer identifiers, keys and private links out of Git and incident logs.
 
 ## Deployed build

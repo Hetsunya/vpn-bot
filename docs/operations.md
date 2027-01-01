@@ -202,24 +202,8 @@ For a native deletion mismatch, check both the master ticket and actual receiver
 
 ## Device guide ingress
 
-The [1 January 2027 read-only check](stage-4.2.2-validation.md) found the guide route but no feed route. Restore both on the same HTTPS listener before testing imports. Preserve `PUBLIC_BASE_URL`, certificate, port, tokens and management restrictions. Use the existing `subscription` zone (2 requests/s per IP). Inside the existing 8443 server, replace overlapping public path locations with one restricted pair. Keep the existing TLS directives. Example for the staging root origin:
+Frankfurt's paired routes were verified in [Stage 4.3](stage-4.3.md). Use the [maintained template](../deploy/nginx-staging.conf) for the staging root origin. It narrows the installed nginx regex to canonical UUID paths, rejects HEAD explicitly, overwrites forwarded addresses and disables upstream caching. Keep the existing TLS paths, renewal hooks, public origin and port 8443. Use exactly one declaration of the rate-limit zone and one TLS default server. Do not enable a public webhook, panel or health route on this listener.
 
-```nginx
-access_log off;
-error_log /dev/null;
-limit_req_status 429;
-
-location ~ "^/(connect|subscription)/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$" {
-    if ($request_method != GET) { return 405; }
-    limit_req zone=subscription burst=10 nodelay;
-    proxy_cache off;
-    proxy_pass http://127.0.0.1:8080;
-}
-
-location / { return 404; }
-```
-
-1. Save the current config privately. Check for duplicate locations and any inherited caching or path logging. Preserve application CSP, no-store and no-referrer. Never submit bearer URLs to external checkers. Keep health, webhook, panel and admin paths closed on this listener.
-2. Run `nginx -t` before any approved reload. If it fails, stop and correct the candidate. A syntax pass alone cannot verify routing. Check both HTTPS paths with an authorized synthetic token and compare to the loopback upstream without printing either URL. Expect guide 200 with a working reload after the new app is deployed, feed 200 with both expected configurations, invalid token 404, unrelated paths 404, non-GET denied. Check temporary 503 handling in isolated fixtures only.
-3. Before any Compose recreation reconcile the running local image with the release overlay. Keep one writer and preserve the current image and configuration. Pin a reviewed, CI-verified digest for the intended revision. The old `BOT_IMAGE` points to 4.1.2. Do not run that overlay unchanged.
-4. For rollback use the saved compatible pre-upgrade image and configuration with the validated two-route proxy. Never restore the known guide-only routing error. No schema change or database rollback is involved.
+1. With approval, preserve the current configuration outside the include directory. Compare the candidate and installed locations, paths, masked logs and renewal setup. Replace the existing file as a unit. Never append a competing server or zone.
+2. Run `nginx -t` before any reload. Restore the saved file on failure. After successful validation and an approved reload, run `python3 -B deploy/check_public.py 2` from a private terminal using an authorized URL. Inspect component health locally. Confirm unrelated routes fail, retries use 503 for unsafe delivery, and upstream and proxy logs contain no bearer paths.
+3. On regression restore the last validated two-route configuration, test it and reload only nginx. Never use an older guide-only or feed-only backup. See [release and rollback](staging-release.md), [isolation and firewall](control-plane-isolation.md) and [rotation](credential-rotation.md).

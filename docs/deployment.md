@@ -2,7 +2,7 @@
 
 No production host is configured. This is a manual runbook for a future Linux host with Docker Compose, a local HTTPS proxy and a tested backup destination. See the [Frankfurt staging runbook](frankfurt-staging.md) for the temporary IP certificate, private panel and separate subscription port.
 
-**Staging caution.** The manually built image differs from the release overlay pin. Check [current deployment evidence](stage-4.2.2-validation.md) and [paired nginx routes](operations.md#device-guide-ingress) before recreating the bot.
+For the existing two-host deployment use the [staging release and rollback guide](staging-release.md). The [verified pin](stage-4.3.md) supersedes the older local-build instructions. Keep both [restricted routes](operations.md#device-guide-ingress).
 
 ## GitHub setup
 

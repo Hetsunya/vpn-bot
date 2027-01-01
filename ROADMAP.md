@@ -9,9 +9,9 @@
 | 4.1.1 — Staging Upgrade and Regression Validation | Partial. [Staging evidence and F01–F19](docs/stage-4.1.1-staging-validation.md). Investigate replica cleanup after replacement, reconcile 40 testnet reviews. |
 | 4.1.2 — Panel Session Recovery Qualification | [Fix deployed](docs/stage-4.1.1-staging-validation.md#stage-412-panel-session-recovery). Live cookie-loss recovery and genuine 404 handling passed in an isolated client. Confirm uninterrupted deployed worker renewal through natural expiry. |
 | 4.2 — Telegram UX and Connection Page | PR #10 merged. [Screen and client guide](docs/telegram-ux.md). |
-| 4.2.1 — UX Staging Deployment | Owner deployed a local build. [Public feed route missing](docs/stage-4.2.2-validation.md). Repair and verify both proxy paths before refreshing clients. |
-| 4.2.2 — UX Refinement, Happ Integration and Connection Reliability | Reload fix, personalized menus, native button styles and plain Happ handoff. After approval reconcile image pin, validate proxy and qualify Telegram and device import with synthetic grants. |
-| 4.3 — Control Plane Isolation | Qualify a remote-only master with synthetic clients, master loss, partitions and delayed revocations. Keep combined staging until migration. Decide placement from evidence. |
+| 4.2.1 — UX Staging Deployment | Original [routing issue](docs/stage-4.2.2-validation.md) corrected on staging. Both HTTPS paths verified in 4.3. |
+| 4.2.2 — UX Refinement, Happ Integration and Connection Reliability | PR #11 merged and verified release deployed. Device-side imports still require confirmation. |
+| 4.3 — Control Plane Isolation | [Staging hardening and evidence](docs/stage-4.3.md). Remote-only master qualified in fixtures. Live dedicated placement, natural session expiry, boot persistence and outage tests remain open. |
 | 4.4 — Backup and Disaster Recovery | Encrypted off-site state and key recovery, integrity monitoring and fenced cold restore. Measure 15-minute RPO and two-hour RTO targets. Verify native rollback and identity continuity before considering physical schema removal. |
 | 4.5 — Production Readiness | Resolve Telegram checkout policy, support and refunds. Reconcile restored ledgers, confirm provider contract in isolation, load-test queues, set alerts, verify TLS, logging, least privilege, secret rotation and boot recovery. |
 | 5.0 — Production Infrastructure Migration | Require a tested continuity plan for the original literal IP, port, certificates, credentials and saved URLs. Rehearse cutover and rollback before approving a move. |

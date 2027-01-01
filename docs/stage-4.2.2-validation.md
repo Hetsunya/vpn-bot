@@ -1,5 +1,7 @@
 # Stage 4.2.2 validation
 
+**Historical incident.** [Stage 4.3](stage-4.3.md) confirmed both proxy routes and replaced the local build with the CI-published release.
+
 ## Frankfurt, read-only on 1 January 2027 at about 15:16 UTC
 
 Repository HEAD `7c62bbf81c953edf3708185cf7c86bc94ccfd67a` (PR #10), no tracked edits. The owner reports a local build. Docker showed project `vpn-staging`, base `docker-compose.yml` only, healthy bot and PostgreSQL. The bot started at 14:54:34 UTC. Running tag `vpn-staging-bot`, **local image ID** `sha256:f0934b01271578595051050d4b957f0820018464e5ac7f59a85fee0a620287ad`. No OCI revision label, so HEAD alone cannot attest the binary. This restart also interrupts the earlier Stage 4.1.2 observation baseline.

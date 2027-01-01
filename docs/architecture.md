@@ -20,6 +20,10 @@ flowchart LR
   Buyer --> Local
 ```
 
+## Control host without VPN traffic
+
+A dedicated controller runs the same Go, PostgreSQL, nginx and 3x-ui services. Omit the local Xray inbound and its two edges above. Keep the master feed private and require at least one approved, adopted remote. The public origin and client identities must survive placement changes. See [policy and network requirements](control-plane-isolation.md) and the [failure matrix](stage-4.3.md#architecture-and-failure-boundaries).
+
 ## Data and trust boundaries
 
 - PostgreSQL owns Telegram users, order terms, applications, receipts and paid deadlines. Only the local operator can request holds and rotations. All normal database sessions use UTC. Historical timestamp columns keep their original types. The last tariff is a term in days, independent of total remaining time. Renew at the later of now and the paid deadline. Start a new known period on creation or expired renewal. Leave unknown historical starts null on early renewal.
