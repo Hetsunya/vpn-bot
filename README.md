@@ -4,7 +4,8 @@ A Go service for selling renewable VPN access through a Russian-language Telegra
 
 ## Features and architecture
 
-- Private Telegram menus, six embedded banners, manual invoice checks, return links, an optional signed webhook and administrator controls.
+- Russian Telegram menus, a prepaid-period indicator, copyable subscription keys, manual invoice checks, return links, optional signed webhook and admin statistics.
+- An [embedded device guide and previews](docs/telegram-ux.md) for Android, iOS, Windows, macOS and Linux. Route both `GET /connect/<token>` and `GET /subscription/<token>` through the [same protected HTTPS ingress](docs/operations.md#device-guide-ingress).
 - Provider-independent checkout with a Crypto Pay adapter. PostgreSQL records the grant and queues a receipt in one transaction. Retryable node work runs independently of message delivery.
 - One [native 3x-ui master](docs/operations.md#native-controller) distributes a client across locations. PostgreSQL stores encrypted controller credentials and a verified VLESS/REALITY snapshot behind the original subscription URL. Independent provisioning is retired. The controller handles remote synchronization. Go delivers business intent through a separate leased job.
 

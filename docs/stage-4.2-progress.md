@@ -13,3 +13,5 @@ Telegram unit tests passed, including prepaid and unknown periods, long URLs, HT
 Local verification completed on 1 January 2027. LF-normalized tracked Go files passed gofmt (Windows CRLF checkout), module tidy diff empty, modules verified, vet and unit tests passed. Race-enabled integration suite passed with isolated PostgreSQL, including migration, payment and native delivery tests. Temporary cluster stopped. Lint including integration tests and govulncheck passed. No local Linux Docker engine. Use PR CI for image and smoke checks.
 
 At 14:34 UTC the 15:35–16:45 UTC natural panel session observation was still pending. No new staging action. Next, preserve the existing images, complete operator notes and submit for review.
+
+4. Added the screen and client guide, synthetic visual evidence, restricted ingress and rollback instructions, test notes and Stage 4.2.1 approval gate. Feature implementation complete. Track PR-specific Actions on the review head for container and Linux checks. No Stage 4.2 deployment or live client qualification.

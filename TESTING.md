@@ -83,6 +83,10 @@ Use the mocked tests above. A future authorized sandbox exercise should use a se
 
 Run `go test ./internal/bot`. For intentional copy changes only, set `UPDATE_BOT_PREVIEW=1` for `go test -count=1 -run TestScreenGallery ./internal/bot` and inspect [the gallery](docs/telegram.html).
 
+Use the [opt-in local guide and captured previews](docs/telegram-ux.md#preview-and-deployment) for visual review. Exercise all platform selectors, Tab focus, narrow and desktop widths, dark and light modes, long keys and disabled JavaScript. Keep the fixture offline from payments and panels. Browser navigation alone cannot prove an installed client accepted a key.
+
+`TestSubscriptionPeriodAndKey` covers stacked periods, rounding and hidden credentials. `TestTelegramPaymentRouting` and `TestCheckoutRecoveryAndRenewal` exercise payment returns, repeat taps and verification errors. `TestConnectionPage` and `TestSharedDenial` cover escaping, hostile hosts, CSP, missing delivery and denied grants. Keep the race and PostgreSQL integration suites as regression gates for settlement and native provisioning.
+
 ### Native master
 
 Later, verify remote-only placement, native synchronization during partitions, compromised UUID rejection, actual client refresh under 503, Telegram outage and host reboot. Verify both registered routes and the original subscription origin before any address migration. Record remote evidence separately from application job success.

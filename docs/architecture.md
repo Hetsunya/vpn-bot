@@ -5,6 +5,7 @@ One Go process, one PostgreSQL database and one 3x-ui 3.13.5 master serve a stab
 ```mermaid
 flowchart LR
   TG[Telegram] <-->|poll and receipts| Go[Go monolith]
+  Browser[Device guide] -->|HTTPS connect| Go
   Buyer[VPN client] -->|HTTPS subscription| Go
   Pay[Crypto Pay] -->|signed notification| Go
   Go -->|create, lookup, paid history| Pay
@@ -33,6 +34,8 @@ A buyer lock serializes short reservation transactions. Concurrent callers reuse
 
 The transaction locks the payment then the buyer and current grant. A unique application, evidence, entitlement, scheduled job and pending receipt commit together. Duplicate manual checks and webhooks cannot extend twice. The webhook waits for durable processing, never for a panel or Telegram send.
 
+Telegram private callbacks update the current message. A per-message guard coalesces overlapping taps. The displayed progress uses the full verified period. Only a safe snapshot supplies locations and a key. See [screen states and return paths](telegram-ux.md#screens-and-navigation).
+
 ## Receipt recovery
 
 Telegram initialization retries independently. Only the receipt worker claims committed notifications. Ambiguous sends become uncertain for manual review. Receipt delivery cannot grant access. Telegram administration is statistics-only.
@@ -54,3 +57,7 @@ Revocation and changes outrank refresh. Every fifth selection favors oldest due 
 ## Layout
 
 `cmd/bot` wires startup and maintenance. `internal/bot` renders Telegram and handles HTTP. `internal/service` coordinates grants, delivery and settlement. `internal/repository` owns PostgreSQL transactions. `internal/worker` schedules maintenance and receipts. `internal/client` holds provider and panel adapters. See [verification](../TESTING.md) and the [audit register](architecture-audit.md).
+
+## Embedded device guide
+
+`GET /connect/{canonical-uuid}` shares the feed handler, read capacity, authorization and snapshot validation. On success it renders only the public key in a nonce-protected HTML page. The page uses the existing HTTPS origin and token. It has no provider, panel or database writer. The client imports the original feed URL. See [security boundaries](telegram-ux.md#authorization-and-privacy).
