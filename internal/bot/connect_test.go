@@ -43,12 +43,12 @@ func TestConnectionPage(t *testing.T) {
 	if w.Code != 200 || !strings.Contains(csp, "script-src 'nonce-") || csp == get(demoToken).Header().Get("Content-Security-Policy") {
 		t.Fatal("page or nonce")
 	}
-	for _, expected := range []string{"<noscript>", "Добавить вручную", "Android", "iOS", "Windows", "macOS", "Linux", "https://vpn.example:8443/path%20part/a&amp;b/subscription/" + demoToken, `"incy://import/" + key`} {
+	for _, expected := range []string{"<noscript>", "Добавить вручную", "Android", "iOS", "Windows", "macOS", "Linux", "https://vpn.example:8443/path%20part/a&amp;b/subscription/" + demoToken, `"incy://import/" + url`, `"happ://add/" + url`, `["android","ios","windows","mac"].includes(os)`, `window.location.href = target`} {
 		if !strings.Contains(body, expected) {
 			t.Errorf("missing %s", expected)
 		}
 	}
-	for _, bad := range []string{"private-id", "vless://", "attacker.invalid", "happ://", "<script src=", "<iframe", "<form"} {
+	for _, bad := range []string{"private-id", "vless://", "attacker.invalid", "encodeURIComponent(", "history.replaceState", "history.pushState", "location.replace", "<script src=", "<iframe", "<form"} {
 		if strings.Contains(body, bad) {
 			t.Error("unexpected page content", bad)
 		}
@@ -79,6 +79,36 @@ func TestConnectionPage(t *testing.T) {
 		}
 	}
 }
+func TestRepeatGuideAndFeed(t *testing.T) {
+	s := demoServer("https://vpn.example:8443/base")
+	path := "/connect/" + demoToken
+	for _, agent := range []string{"Telegram Android", "iPhone", "Windows", "Macintosh", "Linux"} {
+		for _, action := range []string{"open", "reload", "new tab"} {
+			req := httptest.NewRequest(http.MethodGet, path, nil)
+			req.Header.Set("User-Agent", agent)
+			if action == "reload" {
+				req.Header.Set("Cache-Control", "max-age=0")
+			}
+			w := httptest.NewRecorder()
+			s.server.Handler.ServeHTTP(w, req)
+			if w.Code != 200 || w.Header().Get("Location") != "" || !strings.Contains(w.Body.String(), "https://vpn.example:8443/base/subscription/"+demoToken) || w.Header().Get("Referrer-Policy") != "no-referrer" || w.Header().Get("Cache-Control") != "no-store" {
+				t.Fatal(agent, action, w.Code)
+			}
+		}
+	}
+	w := httptest.NewRecorder()
+	s.server.Handler.ServeHTTP(w, httptest.NewRequest("GET", "/subscription/"+demoToken, nil))
+	if w.Code != 200 || w.Body.String() != "vless://private-id@example.invalid\n" {
+		t.Fatal("feed changed")
+	}
+	s.subService = download{err: service.ErrUnavailable}
+	w = httptest.NewRecorder()
+	s.server.Handler.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
+	if w.Code != 503 || w.Header().Get("Retry-After") != "30" || strings.Contains(w.Body.String(), demoToken) {
+		t.Fatal("temporary snapshot error")
+	}
+}
+
 func TestConnectionPreview(t *testing.T) {
 	if os.Getenv("VPN_CONNECT_PREVIEW") != "1" {
 		t.Skip("opt-in loopback preview")
