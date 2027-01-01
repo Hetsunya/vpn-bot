@@ -71,7 +71,7 @@ func TestNavigationAndHTML(t *testing.T) {
 		t.Fatal("missing invoice shortcut")
 	}
 	main := b.mainScreen(a, "")
-	if main.Rows[0][0].Data != "sub" || main.Rows[1][0].Data != "plans" || b.mainScreen(service.Access{}, "").Rows[0][0].Data != "plans" {
+	if main.Rows[0][0].Data != "sub" || main.Rows[1][0].Data != "plans:extend" || b.mainScreen(service.Access{}, "").Rows[0][0].Data != "plans" {
 		t.Fatal("wrong primary action")
 	}
 	for _, screen := range []screen{main, b.plans(methods, "sub"), instructions("sub"), m, bill, s, expired} {
@@ -153,5 +153,31 @@ func TestSubscriptionPeriodAndKey(t *testing.T) {
 	}
 	if days(11) != "11 дней" || days(21) != "21 день" || days(22) != "22 дня" {
 		t.Fatal("plural")
+	}
+}
+
+func TestCheckoutRecoveryAndRenewal(t *testing.T) {
+	b := Bot{defaultDurationDays: 30, defaultPrice: decimal.NewFromInt(5)}
+	method := payment.Method{ID: "test", Name: "Pay <demo>", Currency: "EUR"}
+	plans := b.plans([]payment.Method{method}, "renew")
+	if !strings.Contains(plans.Text, "продлить") || plans.Rows[len(plans.Rows)-1][0].Data != "sub" {
+		t.Fatal("renewal path")
+	}
+	p := &model.Payment{ID: uuid.NewString(), PayURL: "https://invoice.example/pay", DurationDays: 30, Asset: "EUR", Amount: b.defaultPrice}
+	for _, state := range []model.InvoiceStatus{model.Expired, ""} {
+		s := invoice(p, method, state, 1)
+		if !strings.Contains(s.Text, "Pay &lt;demo&gt;") || strings.Contains(s.Text, "Crypto") || s.Rows[0][0].Data != "check:"+p.ID {
+			t.Error("missing provider-independent recheck")
+		}
+		for _, buttons := range s.Rows {
+			for _, btn := range buttons {
+				if btn.URL != "" {
+					t.Error("unsafe payment link")
+				}
+			}
+		}
+	}
+	if !strings.Contains(checkoutError("1").Text, "не платите повторно") {
+		t.Error("ambiguous creation guidance")
 	}
 }

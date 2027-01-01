@@ -2,12 +2,13 @@ package bot
 
 import (
 	"fmt"
-	"github.com/google/uuid"
 	"html"
 	"math"
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/google/uuid"
 
 	"vpn-bot/internal/model"
 	"vpn-bot/internal/payment"
@@ -138,7 +139,7 @@ func notice(text string) screen {
 	return screen{Text: "<b>Обратите внимание</b>\n\n" + htmlText(text), Rows: []row{{home()}}}
 }
 func checkoutError(term string) screen {
-	return screen{Banner: "payment", Text: "<b>Не удалось создать счёт</b>\n\nПовторите попытку или выберите другой способ оплаты.", Rows: []row{{primary(action("К способам оплаты", "plan:"+term))}, {home()}}}
+	return screen{Banner: "payment", Text: "<b>Не удалось подтвердить создание счёта</b>\n\nЕсли вы уже оплатили счёт, не платите повторно. Проверьте подписку в главном меню.", Rows: []row{{primary(action("К способам оплаты", "plan:"+term))}, {home()}}}
 }
 func availability(a service.Access) string {
 	if a.Ready < len(a.Locations) {
@@ -170,7 +171,7 @@ func (b *Bot) mainScreen(a service.Access, recent string) screen {
 		if btn, ok := connectButton(a); ok {
 			s.add(btn)
 		}
-		s.add(action("💳 Продлить подписку", "plans"))
+		s.add(action("💳 Продлить подписку", "plans:extend"))
 	default:
 		s.Text += "\n\nОдна подписка для всех локаций. Выберите срок, затем добавьте ключ в приложение VPN."
 		buy := "💳 Выбрать тариф"
@@ -218,7 +219,7 @@ func subscription(a service.Access, now time.Time, paid bool) screen {
 			s.Text += "\nСрок истёк " + date(a.Until)
 		}
 		s.Text += "\n\nПродлите подписку, чтобы снова подключиться."
-		s.add(primary(action("💳 Продлить подписку", "plans:sub")))
+		s.add(primary(action("💳 Продлить подписку", "plans:renew")))
 	case !a.Active:
 		s.Text += "\n\nПосле оплаты здесь появится ключ для подключения."
 		s.add(primary(action("💳 Выбрать тариф", "plans:sub")))
@@ -227,7 +228,7 @@ func subscription(a service.Access, now time.Time, paid bool) screen {
 		if a.TariffDays > 0 {
 			s.Text += "Последний тариф  ·  <b>" + days(a.TariffDays) + "</b>\n"
 		}
-		s.Text += "Действует до  ·  <b>" + date(a.Until) + "</b>\nОсталось  ·  <b>" + duration(a.Until.Sub(now)) + "</b>"
+		s.Text += "До  ·  <b>" + date(a.Until) + "</b>\nОсталось  ·  <b>" + duration(a.Until.Sub(now)) + "</b>"
 		if bar := progress(a, now); bar != "" {
 			s.Text += "\n<code>" + bar + "</code>"
 		}
@@ -258,7 +259,7 @@ func subscription(a service.Access, now time.Time, paid bool) screen {
 			}
 		}
 		if a.Ready > 0 {
-			s.add(action("💳 Продлить подписку", "plans:sub"))
+			s.add(action("💳 Продлить подписку", "plans:renew"))
 		}
 	}
 	if a.Active || a.Suspended {
@@ -327,7 +328,11 @@ func instructions(origin string) screen {
 }
 func term(months int) string { return fmt.Sprintf("%d %s", months, monthsWord(months)) }
 func (b *Bot) plans(methods []payment.Method, origin string) screen {
-	s := screen{Banner: "plans", Text: "<b>Выберите срок подписки</b>\nВсе локации по одной ссылке\n" + unlimited}
+	title := "Выберите срок подписки"
+	if origin == "renew" || origin == "extend" {
+		title = "На сколько продлить подписку?"
+	}
+	s := screen{Banner: "plans", Text: "<b>" + title + "</b>\nВсе локации по одной ссылке\n" + unlimited}
 	if len(methods) == 0 {
 		s.Text = "<b>Оплата временно недоступна</b>\n\nСейчас нет доступных способов оплаты. Попробуйте позже."
 	} else {
@@ -349,7 +354,7 @@ func (b *Bot) plans(methods []payment.Method, origin string) screen {
 		}
 		s.Text += "\n\n<blockquote>" + strings.Join(options, "\n") + "</blockquote>"
 	}
-	if origin == "sub" {
+	if origin == "sub" || origin == "renew" {
 		s.add(back("sub"), home())
 	} else {
 		s.add(action("‹ Главное меню", "home"))
@@ -419,7 +424,8 @@ func invoice(p *model.Payment, m payment.Method, state model.InvoiceStatus, mont
 		s.add(action("Проверить оплату", "check:"+p.ID))
 		s.add(link("О данных", "https://telegra.ph/Politika-konfidencialnosti-11-23-30"), link("Соглашение", "https://telegra.ph/Polzovatelskoe-soglashenie-02-11-46"))
 	case model.Expired:
-		s.Text += "\n\nДля оплаты создайте новый счёт."
+		s.Text += "\n\nЕсли вы уже оплатили счёт, проверьте статус. Если нет, создайте новый."
+		s.add(action("Проверить оплату", "check:"+p.ID))
 		s.add(primary(action("Новый счёт", "plans")))
 	default:
 		s.Text += "\n\nЕсли деньги списаны, не платите повторно. Проверьте статус чуть позже."

@@ -66,6 +66,7 @@ func TestScreenGallery(t *testing.T) {
 		{"Caption overflow", subscription(overflow, now, false)},
 		{"Text only", b.plans(methods, "sub")},
 		{"About", about(b.brand)},
+		{"Renewal", b.plans(methods, "renew")},
 		{"Checkout error", checkoutError("3")},
 		{"Paid invoice", paidInvoice()},
 		{"Administration", adminMenu()},
