@@ -5,7 +5,8 @@
 | Stage | Outcome and exit criteria |
 | --- | --- |
 | 4.0 — Architecture Audit | Complete. [F01–F19 and decisions](docs/architecture-audit.md). |
-| 4.1 — Critical Fixes and Native Architecture Simplification | In review. [Implementation checkpoints](docs/stage-4.1-progress.md). One native master, durable holds, ordered delivery, settlement recovery, validated downloads, explicit location approvals. Review CI and rehearse upgrade on a representative copy before any deployment. |
+| 4.1 — Critical Fixes and Native Architecture Simplification | Merged. [Implementation checkpoints](docs/stage-4.1-progress.md). One native master, durable holds, ordered delivery, settlement recovery, validated downloads, explicit location approvals. Staging upgrade rehearsed on a restored copy. |
+| 4.1.1 — Staging Upgrade and Regression Validation | Partial. [Staging evidence and F01–F19](docs/stage-4.1.1-staging-validation.md). Qualify the session fix through expiry, investigate replica cleanup after replacement, reconcile 40 testnet reviews. |
 | 4.2 — Telegram UX and Connection Page | Distinguish purchased term, prepaid period, suspended and pending access. Keep copy fallback and test real client import behavior. Embed a privacy-preserving page in Go. |
 | 4.3 — Control Plane Isolation | Qualify a remote-only master with synthetic clients, master loss, partitions and delayed revocations. Keep combined staging until migration. Decide placement from evidence. |
 | 4.4 — Backup and Disaster Recovery | Encrypted off-site state and key recovery, integrity monitoring and fenced cold restore. Measure 15-minute RPO and two-hour RTO targets. Verify native rollback and identity continuity before considering physical schema removal. |

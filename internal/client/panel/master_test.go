@@ -61,3 +61,47 @@ func TestMasterSessionRecovery(t *testing.T) {
 		h.Close()
 	}
 }
+
+func TestExpiredNativeSessionReauthenticates(t *testing.T) {
+	for _, missing := range []bool{false, true} {
+		var logins, reads int
+		h := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/":
+				w.Write([]byte(`<meta name="csrf-token" content="login">`))
+			case "/login":
+				logins++
+				http.SetCookie(w, &http.Cookie{Name: "session", Value: "new", Path: "/"})
+				w.Write([]byte(`{"success":true}`))
+			case "/csrf-token":
+				w.Write([]byte(`{"success":true,"obj":"fresh"}`))
+			case "/panel/api/clients/get/fixture":
+				reads++
+				if missing || r.Header.Get("X-Requested-With") != "XMLHttpRequest" {
+					w.WriteHeader(http.StatusNotFound)
+					return
+				}
+				cookie, err := r.Cookie("session")
+				if err != nil || cookie.Value != "new" || r.Header.Get("X-CSRF-Token") != "fresh" {
+					w.WriteHeader(http.StatusUnauthorized)
+					return
+				}
+				w.Write([]byte(`{"success":true,"obj":{"client":{"email":"fixture","uuid":"same"}}}`))
+			default:
+				t.Error("unexpected panel request")
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		c := NewClient(h.URL, "fixture", "fixture")
+		c.token = "expired"
+		got, err := c.GetClientContext(t.Context(), "fixture")
+		h.Close()
+		if missing {
+			if err == nil || logins != 0 || reads != 1 {
+				t.Fatal("retried genuine 404")
+			}
+		} else if err != nil || got.Client["id"] != "same" || logins != 1 || reads != 2 {
+			t.Fatal("session did not recover", err)
+		}
+	}
+}

@@ -54,6 +54,12 @@ func (c *Client) send(ctx context.Context, method, path, contentType, csrf strin
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
 	}
+	// 3x-ui 3.13.5 hides unauthenticated non-XHR API calls behind a 404.
+	// Ask for the explicit 401 so request can reauthenticate once. A real
+	// missing route must remain a configuration error.
+	if strings.HasPrefix(path, "/panel/api/") {
+		req.Header.Set("X-Requested-With", "XMLHttpRequest")
+	}
 	if csrf != "" {
 		req.Header.Set("X-CSRF-Token", csrf)
 	}
