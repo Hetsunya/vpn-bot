@@ -22,7 +22,8 @@ func TestScreenGallery(t *testing.T) {
 	b := Bot{brand: "OBHOD VPN", support: "https://example.invalid", defaultPrice: decimal.NewFromInt(3), defaultDurationDays: 30}
 	now := time.Date(2026, 9, 4, 10, 0, 0, 0, time.UTC)
 	until := now.Add(24*30*time.Hour + 2*time.Hour)
-	active := service.Access{Active: true, Until: until, Ready: 3, URL: "https://vpn.example/subscription/00000000-0000-4000-8000-000000000000", Locations: []service.Location{{Name: "Амстердам", Ready: true}, {Name: "Хельсинки", Ready: true}, {Name: "Франкфурт", Ready: true}}}
+	start := now.AddDate(0, 0, -15)
+	active := service.Access{TariffDays: 30, PeriodStart: &start, Active: true, Until: until, Ready: 3, URL: "https://vpn.example/subscription/00000000-0000-4000-8000-000000000000", Locations: []service.Location{{Name: "Амстердам", Ready: true}, {Name: "Хельсинки", Ready: true}, {Name: "Франкфурт", Ready: true}}}
 	partial := active
 	partial.Ready, partial.Retry = 2, true
 	partial.Locations = append([]service.Location(nil), active.Locations...)
@@ -43,7 +44,7 @@ func TestScreenGallery(t *testing.T) {
 		Name string
 		View screen
 	}{
-		{"Main menu", b.mainScreen(empty, "")},
+		{"Main menu", b.mainScreen(active, "")}, {"New subscriber", b.mainScreen(empty, "")}, {"Suspended", subscription(service.Access{Suspended: true, Until: until}, now, false)},
 		{"Plans", b.plans(methods, "home")},
 		{"Invoice", invoice(p, method, model.Awaiting, 3)},
 		{"My subscription", subscription(active, now, false)},

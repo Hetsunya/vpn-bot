@@ -262,6 +262,10 @@ func TestPhotoReceiptEditsStayInPlace(t *testing.T) {
 		t.Fatal("incomplete receipt flow")
 	}
 }
+
+type noGrant struct{ subscriptionReader }
+
+func (noGrant) Access(context.Context, int64) (service.Access, error) { return service.Access{}, nil }
 func TestPhotoCallbacks(t *testing.T) {
 	var sequence []string
 	var mu sync.Mutex
@@ -276,6 +280,7 @@ func TestPhotoCallbacks(t *testing.T) {
 		photoResponse(w, "instructions")
 	})
 	b.userRepo = testUsers{}
+	b.subService = noGrant{}
 	b.payService = service.NewPaymentService(&testInvoices{}, nil, nil)
 	b.registerHandlers()
 	for _, id := range []string{"main", "instructions"} {

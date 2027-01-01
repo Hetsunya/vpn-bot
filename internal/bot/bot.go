@@ -110,7 +110,9 @@ func (b *Bot) registerUser(next telebot.HandlerFunc) telebot.HandlerFunc {
 		// a private subscription or admin prompt in a group.
 		if c.Callback() != nil {
 			answer := &telebot.CallbackResponse{}
-			if strings.HasPrefix(c.Data(), "check:") {
+			if strings.HasPrefix(c.Data(), "pay:") {
+				answer.Text = "Создаём счёт…"
+			} else if strings.HasPrefix(c.Data(), "check:") {
 				answer.Text = "Проверяем оплату…"
 			}
 			if err := c.Respond(answer); err != nil {
@@ -159,7 +161,7 @@ func (b *Bot) navigate(c telebot.Context, data string) error {
 	ctx, user := botContext(c), c.Sender().ID
 	if c.Callback() != nil && !strings.HasPrefix(data, "check:") {
 		if err := b.payService.LeaveInvoice(ctx, user, c.Message().ID); err != nil {
-			return err
+			return b.show(c, notice("Не удалось обновить меню. Попробуйте ещё раз."))
 		}
 	}
 	b.mu.Lock()
@@ -210,6 +212,13 @@ func (b *Bot) navigate(c telebot.Context, data string) error {
 			return b.check(c, ref)
 		}
 	case "help":
+		a, err := b.subService.Access(ctx, user)
+		if err != nil {
+			return b.show(c, notice("Не удалось проверить подписку. Попробуйте позже."))
+		}
+		if a.Active || a.Suspended {
+			return b.show(c, subscription(a, time.Now(), false))
+		}
 		return b.show(c, instructions(arg))
 	case "about":
 		return b.show(c, about(b.brand))

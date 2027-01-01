@@ -121,3 +121,37 @@ func TestEditFallback(t *testing.T) {
 		}
 	}
 }
+
+func TestSubscriptionPeriodAndKey(t *testing.T) {
+	start := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	end := start.AddDate(0, 0, 60)
+	origin := "https://vpn.example:8443/base/"
+	token := uuid.NewString()
+	a := service.Access{Active: true, Ready: 2, Locations: make([]service.Location, 2), URL: origin + "subscription/" + token, PeriodStart: &start, Until: end, TariffDays: 30}
+	for _, tc := range []struct {
+		now    time.Time
+		filled int
+	}{{start, 10}, {start.AddDate(0, 0, 30), 5}, {end.Add(-time.Hour), 1}, {end.Add(-time.Second), 1}, {end, 0}, {start.Add(-time.Second), 0}} {
+		bar := progress(a, tc.now)
+		if strings.Count(bar, "▰") != tc.filled || tc.filled > 0 && len([]rune(bar)) != 10 || tc.filled == 0 && bar != "" {
+			t.Error(tc, bar)
+		}
+	}
+	view := subscription(a, end.Add(-time.Hour), false)
+	if !strings.Contains(view.Text, "30 дней") || !strings.Contains(view.Text, "1 ч") || !strings.Contains(view.Text, "<b>2</b>") || view.Rows[0][0].URL != origin+"connect/"+token || view.Rows[1][0].Copy.Text != a.URL {
+		t.Fatal("subscription mismatch")
+	}
+	for _, invalid := range []service.Access{{Active: true, Until: end}, {Active: true, PeriodStart: &end, Until: start}, {Active: true, Suspended: true, Until: end, PeriodStart: &start}, {Expired: true, PeriodStart: &start, Until: end}} {
+		if progress(invalid, start) != "" {
+			t.Fatal("unreliable period")
+		}
+	}
+	a.Suspended = true
+	hidden, _ := json.Marshal(subscription(a, start, false))
+	if strings.Contains(string(hidden), token) {
+		t.Fatal("suspended credentials")
+	}
+	if days(11) != "11 дней" || days(21) != "21 день" || days(22) != "22 дня" {
+		t.Fatal("plural")
+	}
+}

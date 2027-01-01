@@ -2,7 +2,10 @@ package bot
 
 import (
 	"fmt"
+	"github.com/google/uuid"
 	"html"
+	"math"
+	"net/url"
 	"strings"
 	"time"
 
@@ -39,7 +42,7 @@ func (s screen) textFallback() string {
 func (s *screen) add(btns ...button)   { s.Rows = append(s.Rows, btns) }
 func action(label, data string) button { return button{Text: label, Data: data} }
 func link(label, url string) button    { return button{Text: label, URL: url} }
-func home() button                     { return action("Главное меню", "home") }
+func home() button                     { return action("‹ Главное меню", "home") }
 func back(to string) button            { return action("‹ Назад", to) }
 func primary(btn button) button        { btn.Style = "primary"; return btn }
 func compact(raw string, limit int) string {
@@ -64,7 +67,49 @@ func duration(d time.Duration) string {
 	if d < 24*time.Hour {
 		return fmt.Sprintf("%d ч", int(d.Hours()))
 	}
-	return fmt.Sprintf("%d дн. %d ч", int(d.Hours())/24, int(d.Hours())%24)
+	return days(int(d / (24 * time.Hour)))
+}
+
+func days(n int) string {
+	word := "дней"
+	if n%100 < 11 || n%100 > 14 {
+		switch n % 10 {
+		case 1:
+			word = "день"
+		case 2, 3, 4:
+			word = "дня"
+		}
+	}
+	return fmt.Sprintf("%d %s", n, word)
+}
+
+// Round positive fractions up to keep the last segment until the deadline.
+func progress(a service.Access, now time.Time) string {
+	if !a.Active || a.Expired || a.Suspended || a.PeriodStart == nil || a.PeriodStart.IsZero() || a.PeriodStart.After(now) || !a.Until.After(now) {
+		return ""
+	}
+	span := a.Until.Sub(*a.PeriodStart)
+	if span <= 0 || span == time.Duration(math.MaxInt64) {
+		return ""
+	}
+	n := min(10, max(1, int(math.Ceil(10*float64(a.Until.Sub(now))/float64(span)))))
+	return strings.Repeat("▰", n) + strings.Repeat("▱", 10-n)
+}
+
+func connectButton(a service.Access) (button, bool) {
+	if !a.Active || a.Suspended || a.Expired || a.Ready < 1 {
+		return button{}, false
+	}
+	u, err := url.Parse(a.URL)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return button{}, false
+	}
+	prefix, token, ok := strings.Cut(a.URL, "/subscription/")
+	id, err := uuid.Parse(token)
+	if !ok || err != nil || id.String() != token {
+		return button{}, false
+	}
+	return primary(link("📲 Подключить устройство", prefix+"/connect/"+token)), true
 }
 
 const unlimited = "Трафик без ограничений"
@@ -96,33 +141,47 @@ func checkoutError(term string) screen {
 	return screen{Banner: "payment", Text: "<b>Не удалось создать счёт</b>\n\nПовторите попытку или выберите другой способ оплаты.", Rows: []row{{primary(action("К способам оплаты", "plan:"+term))}, {home()}}}
 }
 func availability(a service.Access) string {
-	return fmt.Sprintf("Серверы  ·  <b>%d из %d</b>", a.Ready, len(a.Locations))
+	if a.Ready < len(a.Locations) {
+		return fmt.Sprintf("Локации в ключе  ·  <b>%d из %d</b>", a.Ready, len(a.Locations))
+	}
+	return fmt.Sprintf("🌍 Локаций в ключе  ·  <b>%d</b>", a.Ready)
 }
 func (b *Bot) mainScreen(a service.Access, recent string) screen {
 	s := screen{Banner: "main"}
 	if b.brand != "" && !strings.EqualFold(b.brand, "OBHOD VPN") {
 		s.Text = "<b>" + htmlText(b.brand) + "</b>\n\n"
 	}
-	buy := "Выбрать тариф"
-	if a.Active {
-		s.Text += "<blockquote><b>" + status(a) + "</b>\nДо " + date(a.Until) + "\n" + availability(a) + "</blockquote>"
-		buy = "Продлить"
-	} else {
-		s.Text += "<b>" + status(a) + "</b>\n\nВыберите тариф и получите одну ссылку для всех локаций."
-	}
+	s.Text += "<b>" + status(a) + "</b>"
 	if recent != "" {
 		s.add(action("Проверить последний счёт", "check:"+recent))
 	}
-	if a.Active {
-		s.add(primary(action("Моя подписка", "sub")))
-		s.add(action(buy, "plans"), action("Серверы", "servers"))
-	} else {
+	switch {
+	case a.Suspended:
+		s.Text += "\n\nОбратитесь в поддержку. Оплата не снимает приостановку."
+		s.add(action("📊 Моя подписка", "sub"))
+	case a.Active && !a.Expired:
+		s.Text += "\nДо " + date(a.Until)
+		if a.Ready > 0 {
+			s.Text += "\n" + availability(a)
+		} else {
+			s.Text += "\n\nДоступ обновится автоматически. Повторно платить не нужно."
+		}
+		s.add(action("📊 Моя подписка", "sub"))
+		if btn, ok := connectButton(a); ok {
+			s.add(btn)
+		}
+		s.add(action("💳 Продлить подписку", "plans"))
+	default:
+		s.Text += "\n\nОдна подписка для всех локаций. Выберите срок, затем добавьте ключ в приложение VPN."
+		buy := "💳 Выбрать тариф"
+		if a.Expired {
+			buy = "💳 Продлить подписку"
+		}
 		s.add(primary(action(buy, "plans")))
-		s.add(action("Моя подписка", "sub"), action("Серверы", "servers"))
+		s.add(action("📲 Как подключиться", "help:home"), action("Моя подписка", "sub"))
 	}
-	s.add(action("Как подключиться", "help:home"))
 	if b.support != "" {
-		s.add(link("Поддержка", b.support), action("О сервисе", "about"))
+		s.add(link("💬 Поддержка", b.support), action("О сервисе", "about"))
 	} else {
 		s.add(action("О сервисе", "about"))
 	}
@@ -140,63 +199,80 @@ func receiptProgress(unavailable bool) screen {
 }
 
 func subscription(a service.Access, now time.Time, paid bool) screen {
-	s := screen{Banner: "subscription", Text: "<b>" + status(a) + "</b>"}
-	if paid {
-		s.Text = "<b>Оплата получена</b>\n" + status(a)
+	if !a.Until.IsZero() && !a.Until.After(now) {
+		a.Expired = true
 	}
-	if a.Active {
-		s.Text += "\n\n<blockquote>До  <b>" + date(a.Until) + "</b>\nОсталось  ·  " + duration(a.Until.Sub(now)) + "\n" + availability(a) + "\n" + unlimited + "</blockquote>"
-		if a.Retry {
-			if a.Ready == 0 {
-				s.Text += "\n\nПовторим настройку автоматически. Платить ещё раз не нужно."
-			} else {
-				s.Text += "\n\n<i>Обновление доступа ещё не подтверждено.</i>"
-			}
-		} else if a.Ready < len(a.Locations) {
-			s.Text += "\n\n<i>Обновите статус чуть позже.</i>"
+	s := screen{Banner: "subscription", Text: "<b>📊 Моя подписка</b>"}
+	if paid {
+		s.Text = "<b>Оплата получена</b>"
+	}
+	s.Text += "\n\n" + status(a)
+	switch {
+	case a.Suspended:
+		if !a.Until.IsZero() {
+			s.Text += "\nОплачено до " + date(a.Until)
 		}
-		if a.URL != "" {
-			linkText := "<code>" + htmlText(a.URL) + "</code>"
-			canCopy := len([]rune(a.URL)) <= 256
-			if !canCopy {
-				linkText = "<blockquote expandable>" + htmlText(a.URL) + "</blockquote>"
-			}
-			full := s.Text + "\n\n<b>Личная ссылка</b>\n" + linkText + "\n<i>Не передавайте её другим.</i>"
-			// A receipt edit cannot replace the photo with text. Keep its confirmation
-			// and let the owner request the unabridged URL in a text message.
-			if paid && !fitsCaption(full) {
-				s.add(primary(action("Открыть ссылку", "sub")))
-			} else {
-				s.Text = full
-				if canCopy {
-					s.add(primary(button{Text: "Скопировать ссылку", Copy: &copyText{a.URL}}))
-				}
-			}
+		s.Text += "\n\nОбратитесь в поддержку через главное меню. Оплата не возобновит доступ."
+	case a.Expired:
+		if !a.Until.IsZero() {
+			s.Text += "\nСрок истёк " + date(a.Until)
+		}
+		s.Text += "\n\nПродлите подписку, чтобы снова подключиться."
+		s.add(primary(action("💳 Продлить подписку", "plans:sub")))
+	case !a.Active:
+		s.Text += "\n\nПосле оплаты здесь появится ключ для подключения."
+		s.add(primary(action("💳 Выбрать тариф", "plans:sub")))
+	default:
+		s.Text += "\n\n<blockquote>"
+		if a.TariffDays > 0 {
+			s.Text += "Последний тариф  ·  <b>" + days(a.TariffDays) + "</b>\n"
+		}
+		s.Text += "Действует до  ·  <b>" + date(a.Until) + "</b>\nОсталось  ·  <b>" + duration(a.Until.Sub(now)) + "</b>"
+		if bar := progress(a, now); bar != "" {
+			s.Text += "\n<code>" + bar + "</code>"
+		}
+		s.Text += "</blockquote>"
+		if a.Ready > 0 || len(a.Locations) > 0 {
+			s.Text += "\n\n" + availability(a)
 		}
 		if a.Ready == 0 {
-			s.add(primary(action("Обновить статус", "sub")))
-			s.add(action("Как подключиться", "help:sub"))
-		} else {
-			s.add(action("Инструкция", "help:sub"), action("Обновить", "sub"))
+			s.Text += "\n\nПовторим настройку автоматически. Платить ещё раз не нужно."
+		} else if a.Retry {
+			s.Text += "\n\n<i>Обновляем доступ. Изменения ещё не подтверждены.</i>"
 		}
-		s.add(action("Продлить подписку", "plans:sub"))
-	} else {
-		if a.Expired {
-			s.Text += "\n" + date(a.Until) + "\n\nПродлите подписку, чтобы снова подключиться."
-		} else {
-			s.Text += "\n\nВыберите тариф. После оплаты здесь появится ссылка для подключения ко всем серверам."
+		if a.URL != "" && a.Ready > 0 {
+			full := s.Text + "\n\n<b>🔑 Ключ подписки</b>\n<code>" + htmlText(a.URL) + "</code>\n<i>Не передавайте ключ другим.</i>"
+			if paid && !fitsCaption(full) {
+				s.add(primary(action("Открыть ключ", "sub")))
+			} else {
+				s.Text = full
+				if btn, ok := connectButton(a); ok {
+					s.add(btn)
+				}
+				var tools row
+				if len([]rune(a.URL)) <= 256 {
+					tools = append(tools, button{Text: "Копировать ключ", Copy: &copyText{a.URL}})
+				}
+				tools = append(tools, action("Локации", "servers"))
+				s.add(tools...)
+			}
 		}
-		s.add(primary(action("Выбрать тариф", "plans:sub")))
+		if a.Ready > 0 {
+			s.add(action("💳 Продлить подписку", "plans:sub"))
+		}
+	}
+	if a.Active || a.Suspended {
+		s.add(action("🔄 Обновить", "sub"))
 	}
 	s.add(home())
 	return s
 }
 func servers(a service.Access, page int) screen {
-	s := screen{Banner: "servers", Text: "<b>Доступные локации</b>"}
+	s := screen{Banner: "servers", Text: "<b>Локации в подписке</b>"}
 	const size = 7
 	total := len(a.Locations)
 	if total == 0 {
-		s.Text = "<b>Сейчас нет активных серверов</b>\n\nПроверьте список позже."
+		s.Text = "<b>Список локаций пока недоступен</b>\n\nПроверьте список позже."
 	} else if !a.Active {
 		s.Text += "\nВсе локации входят в подписку."
 	} else {
@@ -214,9 +290,9 @@ func servers(a service.Access, page int) screen {
 			names = append(names, name)
 			continue
 		}
-		label := "Пока недоступен"
+		label := "Обновляется"
 		if loc.Ready {
-			label = "Доступен"
+			label = "В ключе"
 		}
 		names = append(names, "<b>"+name+"</b>  ·  "+label)
 	}
@@ -240,7 +316,7 @@ func servers(a service.Access, page int) screen {
 	return s
 }
 func instructions(origin string) screen {
-	s := screen{Banner: "instructions", Text: "<b>Как подключить VPN</b>\n\n<b>1. Скопируйте ссылку</b>\nОткройте «Моя подписка» и скопируйте личную ссылку.\n\n<b>2. Добавьте подписку</b>\nВ приложении с поддержкой VLESS / Reality и текстовых подписок, например v2rayNG, выберите импорт по URL. Вставьте ссылку.\n\n<b>3. Подключитесь</b>\nОбновите подписку, выберите сервер и включите VPN."}
+	s := screen{Banner: "instructions", Text: "<b>📲 Подключение устройства</b>\n\nВыберите тариф. После оплаты откройте «Моя подписка» → «Подключить устройство». Там можно выбрать приложение и добавить ключ."}
 	if origin == "sub" {
 		s.add(back("sub"), home())
 	} else {
