@@ -1,5 +1,9 @@
 # Stage 4.0 — VPN architecture, simplification and production readiness
 
+## Stage 4.1.1 staging qualification
+
+The [updated register](stage-4.1.1-staging-validation.md#qualification-register) supersedes the implementation-only evidence below. Combined staging reached schema 9. Native deletion quarantine and long-running session recovery remain release gates. Preserve the accepted payment-policy risk and verify the 40 testnet exceptions before any accounting disposition.
+
 ## Stage 4.1 owner disposition
 
 This register supersedes the proposed sequence and owner choices in the historical audit below. Its original evidence and line references describe the Stage 3.2 baseline. See [implementation checkpoints](stage-4.1-progress.md), [operations](operations.md) and [current roadmap](../ROADMAP.md).
