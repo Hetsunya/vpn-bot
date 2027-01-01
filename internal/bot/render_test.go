@@ -262,6 +262,10 @@ func TestPhotoReceiptEditsStayInPlace(t *testing.T) {
 		t.Fatal("incomplete receipt flow")
 	}
 }
+
+type noGrant struct{ subscriptionReader }
+
+func (noGrant) Access(context.Context, int64) (service.Access, error) { return service.Access{}, nil }
 func TestPhotoCallbacks(t *testing.T) {
 	var sequence []string
 	var mu sync.Mutex
@@ -276,10 +280,11 @@ func TestPhotoCallbacks(t *testing.T) {
 		photoResponse(w, "instructions")
 	})
 	b.userRepo = testUsers{}
+	b.subService = noGrant{}
 	b.payService = service.NewPaymentService(&testInvoices{}, nil, nil)
 	b.registerHandlers()
 	for _, id := range []string{"main", "instructions"} {
-		b.tb.ProcessUpdate(telebot.Update{Callback: &telebot.Callback{ID: id, Sender: &telebot.User{ID: 42}, Message: &telebot.Message{ID: 37, Chat: &telebot.Chat{ID: 42}, Photo: &telebot.Photo{File: telebot.File{FileID: id}}}, Data: "help:sub"}})
+		b.tb.ProcessUpdate(telebot.Update{Callback: &telebot.Callback{ID: id, Sender: &telebot.User{ID: 42}, Message: &telebot.Message{ID: 37, Unixtime: 1, Chat: &telebot.Chat{ID: 42}, Photo: &telebot.Photo{File: telebot.File{FileID: id}}}, Data: "help:sub"}})
 	}
 	mu.Lock()
 	defer mu.Unlock()

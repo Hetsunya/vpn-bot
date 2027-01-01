@@ -34,6 +34,7 @@ type subscriptionReader interface {
 type Bot struct {
 	media      *bannerStore
 	refreshing map[messageKey]bool
+	navigating map[messageKey]bool
 	tb         *telebot.Bot
 	subService subscriptionReader
 	payService *service.PaymentService
@@ -96,6 +97,28 @@ func (b *Bot) Stop() {
 	b.handlers.Wait()
 }
 
+// Coalesce simultaneous taps on one menu, including double checkout clicks.
+// Payment idempotency and ownership checks still belong to PaymentService.
+func (b *Bot) beginNavigation(key messageKey) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.navigating[key] {
+		return false
+	}
+	if b.navigating == nil {
+		b.navigating = make(map[messageKey]bool)
+	}
+	b.navigating[key] = true
+	delete(b.refreshing, key)
+	return true
+}
+
+func (b *Bot) endNavigation(key messageKey) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	delete(b.navigating, key)
+}
+
 func (b *Bot) registerUser(next telebot.HandlerFunc) telebot.HandlerFunc {
 	return func(c telebot.Context) error {
 		b.mu.Lock()
@@ -110,13 +133,25 @@ func (b *Bot) registerUser(next telebot.HandlerFunc) telebot.HandlerFunc {
 		// a private subscription or admin prompt in a group.
 		if c.Callback() != nil {
 			answer := &telebot.CallbackResponse{}
-			if strings.HasPrefix(c.Data(), "check:") {
+			if c.Message() == nil || c.Message().ID == 0 || c.Message().Unixtime == 0 {
+				_ = c.Respond(&telebot.CallbackResponse{Text: "Меню устарело. Откройте /start."})
+				return nil
+			}
+			if c.Sender() == nil || c.Chat() == nil || c.Chat().ID != c.Sender().ID {
+				return nil
+			}
+			key := messageKey{c.Sender().ID, c.Message().ID}
+			if !b.beginNavigation(key) {
+				_ = c.Respond(&telebot.CallbackResponse{Text: "Уже обрабатываем запрос…"})
+				return nil
+			}
+			defer b.endNavigation(key)
+			if strings.HasPrefix(c.Data(), "pay:") {
+				answer.Text = "Создаём счёт…"
+			} else if strings.HasPrefix(c.Data(), "check:") {
 				answer.Text = "Проверяем оплату…"
 			}
 			if err := c.Respond(answer); err != nil {
-				return nil
-			}
-			if c.Message() == nil || c.Message().ID == 0 {
 				return nil
 			}
 		}
@@ -159,15 +194,9 @@ func (b *Bot) navigate(c telebot.Context, data string) error {
 	ctx, user := botContext(c), c.Sender().ID
 	if c.Callback() != nil && !strings.HasPrefix(data, "check:") {
 		if err := b.payService.LeaveInvoice(ctx, user, c.Message().ID); err != nil {
-			return err
+			return b.show(c, notice("Не удалось обновить меню. Попробуйте ещё раз."))
 		}
 	}
-	b.mu.Lock()
-
-	if c.Callback() != nil {
-		delete(b.refreshing, messageKey{user, c.Message().ID})
-	}
-	b.mu.Unlock()
 	route, arg, _ := strings.Cut(data, ":")
 	switch route {
 	case "home", "sub", "servers":
@@ -210,6 +239,13 @@ func (b *Bot) navigate(c telebot.Context, data string) error {
 			return b.check(c, ref)
 		}
 	case "help":
+		a, err := b.subService.Access(ctx, user)
+		if err != nil {
+			return b.show(c, notice("Не удалось проверить подписку. Попробуйте позже."))
+		}
+		if a.Active || a.Suspended {
+			return b.show(c, subscription(a, time.Now(), false))
+		}
 		return b.show(c, instructions(arg))
 	case "about":
 		return b.show(c, about(b.brand))
@@ -257,7 +293,11 @@ func (b *Bot) check(c telebot.Context, ref string) error {
 	if result.Status != model.Confirmed {
 		return b.displayInvoice(c, result.Payment, result.Status)
 	}
-	return b.navigate(c, "sub")
+	a, err := b.subService.Access(botContext(c), c.Sender().ID)
+	if err != nil {
+		return b.show(c, receiptProgress(true))
+	}
+	return b.show(c, subscription(a, time.Now(), true))
 }
 
 // PaymentReceived is called only after claiming a committed receipt. A successful

@@ -118,9 +118,20 @@ func TestTelegramPaymentRouting(t *testing.T) {
 	b.adminIDs = []int64{42}
 	command(42, "/admin")
 	for range 2 {
-		tb.ProcessUpdate(telebot.Update{Callback: &telebot.Callback{ID: "test", Sender: &telebot.User{ID: 42}, Message: &telebot.Message{ID: 77, Chat: &telebot.Chat{ID: 42}}, Data: "check:" + ref}})
+		tb.ProcessUpdate(telebot.Update{Callback: &telebot.Callback{ID: "test", Sender: &telebot.User{ID: 42}, Message: &telebot.Message{ID: 77, Unixtime: 1, Chat: &telebot.Chat{ID: 42}}, Data: "check:" + ref}})
 	}
-	if queries.Load() != 2 || acks.Load() != 2 || edits.Load() != 1 || sends.Load() != 4 || repo.p.MessageID != 77 {
+	// Inaccessible messages and duplicate taps must not initiate checkout.
+	for _, date := range []int64{0, 1} {
+		key := messageKey{42, 77}
+		if date != 0 {
+			if !b.beginNavigation(key) {
+				t.Fatal("previous callback never released")
+			}
+			defer b.endNavigation(key)
+		}
+		tb.ProcessUpdate(telebot.Update{Callback: &telebot.Callback{ID: "tap", Sender: &telebot.User{ID: 42}, Message: &telebot.Message{ID: 77, Unixtime: date, Chat: &telebot.Chat{ID: 42}}, Data: "pay:1:cryptobot"}})
+	}
+	if queries.Load() != 2 || acks.Load() != 4 || edits.Load() != 1 || sends.Load() != 4 || repo.p.MessageID != 77 {
 		t.Fatalf("lookups=%d acknowledgements=%d edits=%d sends=%d", queries.Load(), acks.Load(), edits.Load(), sends.Load())
 	}
 }

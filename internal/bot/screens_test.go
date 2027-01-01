@@ -71,7 +71,7 @@ func TestNavigationAndHTML(t *testing.T) {
 		t.Fatal("missing invoice shortcut")
 	}
 	main := b.mainScreen(a, "")
-	if main.Rows[0][0].Data != "sub" || main.Rows[1][0].Data != "plans" || b.mainScreen(service.Access{}, "").Rows[0][0].Data != "plans" {
+	if main.Rows[0][0].Data != "sub" || main.Rows[1][0].Data != "plans:extend" || b.mainScreen(service.Access{}, "").Rows[0][0].Data != "plans" {
 		t.Fatal("wrong primary action")
 	}
 	for _, screen := range []screen{main, b.plans(methods, "sub"), instructions("sub"), m, bill, s, expired} {
@@ -119,5 +119,65 @@ func TestEditFallback(t *testing.T) {
 		if _, err := b.deliver(42, 1, notice("test"), true); err != nil || sends.Load() != test.want {
 			t.Fatalf("fallback: %v sends=%d", err, sends.Load())
 		}
+	}
+}
+
+func TestSubscriptionPeriodAndKey(t *testing.T) {
+	start := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	end := start.AddDate(0, 0, 60)
+	origin := "https://vpn.example:8443/base/"
+	token := uuid.NewString()
+	a := service.Access{Active: true, Ready: 2, Locations: make([]service.Location, 2), URL: origin + "subscription/" + token, PeriodStart: &start, Until: end, TariffDays: 30}
+	for _, tc := range []struct {
+		now    time.Time
+		filled int
+	}{{start, 10}, {start.AddDate(0, 0, 30), 5}, {end.Add(-time.Hour), 1}, {end.Add(-time.Second), 1}, {end, 0}, {start.Add(-time.Second), 0}} {
+		bar := progress(a, tc.now)
+		if strings.Count(bar, "▰") != tc.filled || tc.filled > 0 && len([]rune(bar)) != 10 || tc.filled == 0 && bar != "" {
+			t.Error(tc, bar)
+		}
+	}
+	view := subscription(a, end.Add(-time.Hour), false)
+	if !strings.Contains(view.Text, "30 дней") || !strings.Contains(view.Text, "1 ч") || !strings.Contains(view.Text, "<b>2</b>") || view.Rows[0][0].URL != origin+"connect/"+token || view.Rows[1][0].Copy.Text != a.URL {
+		t.Fatal("subscription mismatch")
+	}
+	for _, invalid := range []service.Access{{Active: true, Until: end}, {Active: true, PeriodStart: &end, Until: start}, {Active: true, Suspended: true, Until: end, PeriodStart: &start}, {Expired: true, PeriodStart: &start, Until: end}} {
+		if progress(invalid, start) != "" {
+			t.Fatal("unreliable period")
+		}
+	}
+	a.Suspended = true
+	hidden, _ := json.Marshal(subscription(a, start, false))
+	if strings.Contains(string(hidden), token) {
+		t.Fatal("suspended credentials")
+	}
+	if days(11) != "11 дней" || days(21) != "21 день" || days(22) != "22 дня" {
+		t.Fatal("plural")
+	}
+}
+
+func TestCheckoutRecoveryAndRenewal(t *testing.T) {
+	b := Bot{defaultDurationDays: 30, defaultPrice: decimal.NewFromInt(5)}
+	method := payment.Method{ID: "test", Name: "Pay <demo>", Currency: "EUR"}
+	plans := b.plans([]payment.Method{method}, "renew")
+	if !strings.Contains(plans.Text, "продлить") || plans.Rows[len(plans.Rows)-1][0].Data != "sub" {
+		t.Fatal("renewal path")
+	}
+	p := &model.Payment{ID: uuid.NewString(), PayURL: "https://invoice.example/pay", DurationDays: 30, Asset: "EUR", Amount: b.defaultPrice}
+	for _, state := range []model.InvoiceStatus{model.Expired, ""} {
+		s := invoice(p, method, state, 1)
+		if !strings.Contains(s.Text, "Pay &lt;demo&gt;") || strings.Contains(s.Text, "Crypto") || s.Rows[0][0].Data != "check:"+p.ID {
+			t.Error("missing provider-independent recheck")
+		}
+		for _, buttons := range s.Rows {
+			for _, btn := range buttons {
+				if btn.URL != "" {
+					t.Error("unsafe payment link")
+				}
+			}
+		}
+	}
+	if !strings.Contains(checkoutError("1").Text, "не платите повторно") {
+		t.Error("ambiguous creation guidance")
 	}
 }

@@ -22,12 +22,16 @@ type SubscriptionService struct {
 func NewSubscriptionService(subs repository.SubRepo, jobs *repository.DeliveryStore, base string) *SubscriptionService {
 	return &SubscriptionService{subs: subs, jobs: jobs, publicURL: strings.TrimRight(base, "/")}
 }
+func (s *SubscriptionService) PublicSubscriptionURL(token string) string {
+	return s.publicURL + "/subscription/" + token
+}
+
 func (s *SubscriptionService) PrepareSubscription(_ context.Context, user int64, days int) (*model.Subscription, error) {
 	if days <= 0 || s.publicURL == "" {
 		return nil, errors.New("invalid subscription term or origin")
 	}
 	id, token := uuid.NewString(), uuid.NewString()
-	return &model.Subscription{ID: id, UserTgID: user, ClientEmail: "sub_" + id, PanelClientID: uuid.NewString(), SubscriptionToken: token, SubscriptionURL: s.publicURL + "/subscription/" + token, ExpiresAt: time.Now().UTC().AddDate(0, 0, days), IsActive: true, Status: "active", TariffDays: days}, nil
+	return &model.Subscription{ID: id, UserTgID: user, ClientEmail: "sub_" + id, PanelClientID: uuid.NewString(), SubscriptionToken: token, SubscriptionURL: s.PublicSubscriptionURL(token), ExpiresAt: time.Now().UTC().AddDate(0, 0, days), IsActive: true, Status: "active", TariffDays: days}, nil
 }
 func (s *SubscriptionService) DisableExpiredSubscriptions(ctx context.Context) (int, error) {
 	return s.subs.ExpireDue(ctx, time.Now().UTC(), 500)

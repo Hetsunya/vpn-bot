@@ -199,3 +199,14 @@ Before launch, verify allowlists, hardened SSH, TLS renewal and certificate veri
 See [Stage 4.1.1](stage-4.1.1-staging-validation.md). Independently alert on consecutive failures, age of the last validated snapshot and oldest pending master work. A recent worker pass can be empty during backoff even while downloads return 503. Check authenticated catalog access with a fresh session before attributing failures to policy drift. Never relax snapshot authorization or change the customer identity to recover a session.
 
 For a native deletion mismatch, check both the master ticket and actual receiver memberships. A revoked application job does not prove remote cleanup. Preserve the ticket and evidence. Follow the [3.13.5 recovery procedure](https://github.com/MHSanaei/3x-ui/blob/v3.13.5/docs/content/docs/en/operations/multi-node.mdx#L276-L310). Never clear queue rows directly. The exception granted for the verified Stage 4.1.1 test record does not authorize any future receiver edits.
+
+## Device guide ingress
+
+The [current Frankfurt listener](frankfurt-staging.md) allows only the subscription feed. The Stage 4.2 branch does not change it. During the separately approved Stage 4.2.1 rollout:
+
+1. Preserve `PUBLIC_BASE_URL`, including port and path. Forward canonical `GET /connect/<uuid>` beside `GET /subscription/<uuid>` to the same loopback application. Strip any external base prefix. Keep unrelated routes private. The bare `/connect` path is intentionally credential-free and may return 404.
+2. Apply the same per-IP limit to both paths. Disable path logging in access and error logs, caching and response rewriting. Preserve no-store, no-referrer and the application CSP. Do not send bearer URLs to external checkers.
+3. With a synthetic grant verify the guide, the original nonempty feed, denied credentials and temporary failure handling. Check logs for leakage without printing secrets. Test Telegram and external browsers, including manual import. Check the original two-location subscription read-only under the approved rollout plan.
+4. To roll back, restore the previous verified v9 image with a single writer and remove only the guide allowance. Existing feed links remain valid. Old guide buttons can fail until the user opens a fresh menu. No database rollback.
+
+See [the device guide](telegram-ux.md) for custom-handler risks and copy limits.
