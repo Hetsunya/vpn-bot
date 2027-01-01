@@ -21,12 +21,13 @@ type WebhookServer struct {
 	subService interface {
 		UnifiedConfigurations(context.Context, string) ([]string, error)
 	}
-	hooks  chan struct{}
-	addr   string
-	server *http.Server
-	Ready  func(context.Context) error
-	Fresh  func() bool
-	slots  chan struct{}
+	publicURL func(string) string
+	hooks     chan struct{}
+	addr      string
+	server    *http.Server
+	Ready     func(context.Context) error
+	Fresh     func() bool
+	slots     chan struct{}
 }
 
 // NewWebhookServer accepts either a port ("8080") or an HTTP address (":8080").
@@ -37,6 +38,7 @@ func NewWebhookServer(port string, payService *service.PaymentService, providers
 	ws := &WebhookServer{payService: payService, addr: port, hooks: make(chan struct{}, 8), slots: make(chan struct{}, 32)}
 	if len(subscriptions) > 0 {
 		ws.subService = subscriptions[0]
+		ws.publicURL = subscriptions[0].PublicSubscriptionURL
 	}
 
 	mux := http.NewServeMux()
@@ -46,6 +48,11 @@ func NewWebhookServer(port string, payService *service.PaymentService, providers
 		}
 	}
 	mux.HandleFunc("/subscription/", ws.handleSubscription)
+	mux.HandleFunc("/connect/", ws.handleSubscription)
+	mux.HandleFunc("/connect", func(w http.ResponseWriter, _ *http.Request) {
+		privacyHeaders(w)
+		http.Error(w, "Откройте «Подключить устройство» в боте.", http.StatusNotFound)
+	})
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 		defer cancel()
@@ -70,38 +77,54 @@ func (ws *WebhookServer) Address() string            { return ws.addr }
 func (ws *WebhookServer) Serve(l net.Listener) error { return ws.server.Serve(l) }
 
 func (ws *WebhookServer) handleSubscription(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Cache-Control", "no-store")
+	privacyHeaders(w)
+	connecting := strings.HasPrefix(r.URL.Path, "/connect/")
+	prefix := "/subscription/"
+	if connecting {
+		prefix = "/connect/"
+	}
+	deny := func() {
+		http.Error(w, "Ссылка недействительна. Проверьте подписку в боте.", http.StatusNotFound)
+	}
 	if r.Method != http.MethodGet {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
 	if ws.subService == nil {
-		http.NotFound(w, r)
+		deny()
 		return
 	}
-	token := strings.TrimPrefix(r.URL.Path, "/subscription/")
+	token := strings.TrimPrefix(r.URL.Path, prefix)
 	id, err := uuid.Parse(token)
-	if err != nil || token != id.String() {
-		http.NotFound(w, r)
+	if err != nil || token != id.String() || connecting && (r.URL.RawQuery != "" || r.URL.RawPath != "") {
+		deny()
 		return
 	}
 	select {
 	case ws.slots <- struct{}{}:
 		defer func() { <-ws.slots }()
 	default:
-		http.Error(w, "busy", http.StatusTooManyRequests)
+		http.Error(w, "Слишком много запросов. Попробуйте позже.", http.StatusTooManyRequests)
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
 	configs, err := ws.subService.UnifiedConfigurations(ctx, token)
 	if errors.Is(err, repository.ErrNotFound) {
-		http.NotFound(w, r)
+		deny()
 		return
 	}
 	if err != nil || len(configs) == 0 {
 		w.Header().Set("Retry-After", "30")
-		http.Error(w, "temporarily unavailable", http.StatusServiceUnavailable)
+		http.Error(w, "Подключение временно недоступно. Повторите через 30 секунд.", http.StatusServiceUnavailable)
+		return
+	}
+	if connecting {
+		if ws.publicURL == nil {
+			http.Error(w, "Попробуйте позже.", http.StatusServiceUnavailable)
+			return
+		}
+		renderConnection(w, ws.publicURL(token))
 		return
 	}
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")

@@ -82,7 +82,7 @@ func (s *SubscriptionService) Access(ctx context.Context, user int64) (Access, e
 			a.Locations = append(a.Locations, Location{u.Fragment, true})
 		}
 		a.Ready = len(links)
-		a.URL = s.publicURL + "/subscription/" + row.Token
+		a.URL = s.PublicSubscriptionURL(row.Token)
 	}
 	return a, nil
 }

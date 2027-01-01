@@ -4,6 +4,7 @@
 !go.sum
 !cmd/**/*.go
 !internal/**/*.go
+!internal/bot/connect.html
 !internal/migrate/legacy.txt
 !assets/bot/embed.go
 !assets/bot/*.png

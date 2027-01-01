@@ -1,0 +1,211 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Подключение VPN</title>
+<style nonce="{{.Nonce}}">
+:root {
+  --bg:#f1f5f8; --paper:#fff; --ink:#142944; --muted:#50657b; --line:#dae3ea;
+  --soft:#edf6f6; --accent:#006962; --solid:#006e65; --tint:#d7f4e9;
+  --focus:#1964bd; --hero:#d8f3ee; --field:#f5f8fb;
+  font:16px/1.48 "Segoe UI",system-ui,sans-serif;
+}
+@media(prefers-color-scheme:dark) {
+ :root {
+   --bg:#0d1824; --paper:#142333; --ink:#eef7ff; --muted:#b2c4d6; --line:#34485c;
+   --soft:#193339; --accent:#7fe8cf; --solid:#00766b; --tint:#17463f;
+   --focus:#ffe486; --hero:#153941; --field:#0f1d2c;
+ }
+}
+* {box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink)}
+main{max-width:760px;margin:auto;padding:36px 20px}
+header{padding:30px 32px;position:relative;background:var(--hero);isolation:isolate;border-radius:26px;overflow:hidden}
+header svg{position:absolute;height:100%;right:0;top:0;z-index:-1}
+.label{font-size:.76rem;letter-spacing:.13em;text-transform:uppercase;font-weight:750;color:var(--accent)}
+h1,h2,p{margin:0}
+h1{font-size:clamp(1.7rem,5vw,2.25rem);line-height:1.13;letter-spacing:-.04em;margin:8px 0}
+p,small,footer,aside{color:var(--muted)}
+p{font-size:.96rem}
+h2{font-size:1.2rem;line-height:1.35;letter-spacing:-.02em;margin:0 0 6px}
+#systems{display:flex;gap:4px;padding:5px;border:1px solid var(--line);background:var(--paper);border-radius:17px;margin:16px 0}
+button,a,input,select{font:inherit}
+button,a,summary,select{cursor:pointer;touch-action:manipulation}
+button,.button,select{border-radius:12px;border:1px solid var(--line);background:var(--paper);font-weight:600;min-height:46px;color:var(--ink);padding:10px 16px}
+:focus-visible{outline:3px solid var(--focus);outline-offset:3px}
+#systems button{flex:1;padding:8px 3px;border:0;color:var(--muted);font-size:.94rem;display:flex;align-items:center;justify-content:center;gap:7px}
+#systems [aria-pressed=true]{background:var(--tint);color:var(--accent)}
+#systems svg{width:20px;height:20px;fill:currentColor}
+article{border:1px solid var(--line);background:var(--paper);border-radius:23px;padding:4px 30px;box-shadow:0 8px 24px #102e4210}
+section{position:relative;padding:23px 0 23px 50px}
+section+section{border-top:1px solid var(--line)}
+.num{position:absolute;left:0;top:21px;display:grid;place-items:center;width:34px;height:34px;border-radius:50%;background:var(--soft);color:var(--accent);font-weight:750}
+.actions{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:16px}
+.actions>*{flex:1 1 190px}
+select{max-width:100%;background:var(--field)}
+.button,button{display:inline-flex;align-items:center;justify-content:center;gap:8px;font-size:.95rem;text-decoration:none}
+button svg,.button svg{width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+a{color:var(--accent)}
+.button{color:var(--accent);background:var(--soft);border-color:transparent}
+.primary{background:var(--solid);color:white;border-color:transparent}
+:is(button,.button,summary):hover{filter:brightness(.92)}
+summary{color:var(--accent);font-size:.94rem;font-weight:600;padding:12px 0}
+details{margin-top:5px}
+details p{font-size:.9rem;margin:0 0 10px}
+.key{display:block;color:var(--ink);background:var(--field);border-radius:12px;padding:14px;overflow-wrap:anywhere;user-select:all;white-space:pre-wrap;font: .88rem/1.55 ui-monospace,Consolas,monospace}
+#feedback:not(:empty){margin-top:10px;color:var(--accent)}
+section:has(details){padding-bottom:12px}
+footer{display:flex;align-items:flex-start;justify-content:center;gap:8px;margin:18px auto;font-size:.84rem;text-align:center}
+noscript a{display:inline-block;padding:12px}
+@media(max-width:610px){
+ main{padding:14px 12px}
+ header{padding:20px;border-radius:20px}
+ header svg{height:80%;top:auto;bottom:0;right:-21px}
+ h1{max-width:68%}
+ header p{max-width:62%;font-size:.88rem}
+ article{padding:0 17px;border-radius:18px}
+ section{padding:20px 0}
+ .num{top:18px;width:28px;height:28px;font-size:.93rem}
+ h2{padding-left:38px;min-height:30px;font-size:1.08rem;margin-bottom:8px}
+ #systems{gap:0;padding:4px;margin:12px 0}
+ #systems button{flex-direction:column;font-size:clamp(.71rem,3.2vw,.86rem);padding:9px 2px;gap:4px}
+ .actions{margin-top:12px}
+ .actions>*{flex-basis:100%}
+}
+@media(max-width:425px){header svg{width:51%;height:auto;right:-8px}header p{max-width:60%}}
+@media(max-width:360px){header svg{width:43%}#systems button{font-size:.68rem}h1{font-size:1.42rem}}
+</style>
+</head>
+<body>
+<main>
+<header>
+<div class="label">Настройка VPN</div>
+<h1>Подключить устройство</h1>
+<p>Три шага до первого подключения</p>
+<svg viewBox="0 0 260 156" aria-hidden="true">
+ <circle cx="158" cy="90" r="87" fill="#63caba" opacity=".23"/>
+ <circle cx="157" cy="90" r="66" fill="#65d6b8" opacity=".32"/>
+ <circle cx="206" cy="49" r="18" fill="#ffbe67"/>
+ <path d="M0 156L90 68l51 56 37-45 30 30 52-56v103" fill="#65b7b2"/>
+ <path d="M56 101l34-33 20 22-18-8-7 11-8-3" fill="#effffd"/>
+ <path d="M13 156l63-32 31 4 48-30 47 28 58-33v63" fill="#188c88"/>
+ <path d="M62 156q54-40 107-20t91-21v41" fill="#155368"/>
+ <path d="M58 132Q22 52 151 69T242 14" stroke="#fff" stroke-dasharray="4 5" stroke-width="2" fill="none"/>
+ <g transform="translate(152 74) rotate(9)">
+  <path d="M0-45Q19-31 42-31V2Q38 33 0 51Q-38 33-42 2V-31Q-19-31 0-45" fill="#11485a" transform="translate(3 5)"/>
+  <path d="M0-45Q19-31 42-31V2Q38 33 0 51Q-38 33-42 2V-31Q-19-31 0-45" fill="#fff"/>
+  <path d="M0-36Q17-25 34-24V1Q31 26 0 42Q-31 26-34 1V-24Q-17-25 0-36" fill="#007269"/>
+  <path d="M0-36Q17-25 34-24V1Q31 26 0 42" fill="#009b80"/>
+  <path d="M-15 0l11 11 20-23" stroke="white" fill="none" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+ </g>
+</svg>
+</header>
+<div id="systems" role="group" aria-label="Ваше устройство" hidden>
+<button data-os="android"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 17a10 10 0 0120 0zM7 9L4 4m13 5 3-5"/><path stroke="var(--paper)" stroke-width="2.5" d="M8 13h.1m7.9 0h.1"/></svg>Android</button>
+<button data-os="ios"><svg viewBox="0 0 24 24" aria-hidden="true"><rect fill="none" x="5" y="2" width="14" height="20" rx="3"/><path d="M11 18h2"/></svg>iOS</button>
+<button data-os="windows"><svg viewBox="0 0 24 24" aria-hidden="true"><path stroke="none" d="M2 5l8-1v7H2zm10-1.3L22 2v9H12zM2 13h8v7l-8-1zm10 0h10v9l-10-1.7z"/></svg>Windows</button>
+<button data-os="mac"><svg viewBox="0 0 24 24" aria-hidden="true"><rect fill="none" x="2" y="3" width="20" height="14" rx="2"/><path d="M12 17v4m-5 0h10"/></svg>macOS</button>
+<button data-os="linux"><svg viewBox="0 0 24 24" aria-hidden="true"><rect fill="none" x="2" y="4" width="20" height="16" rx="3"/><path fill="none" d="M6 9l3 3-3 3m6 0h5"/></svg>Linux</button>
+</div>
+<article>
+<section>
+<span class="num">1</span>
+<h2>Установите приложение</h2>
+<p>Если оно уже есть, переходите к следующему шагу.</p>
+<div class="actions" id="install" hidden>
+<select id="app" aria-label="Приложение VPN"><option value="happ">Happ</option><option value="incy">INCY</option></select>
+<a id="store" class="button" target="_blank" rel="noopener noreferrer">Скачать<span aria-hidden="true">↗</span></a>
+</div>
+<noscript><p>Выберите свою систему на странице загрузки.</p>
+<a href="https://github.com/Happ-proxy" rel="noreferrer">Скачать Happ</a>
+<a href="https://github.com/INCY-DEV/incy-platforms#downloads" rel="noreferrer">Скачать INCY</a></noscript>
+</section>
+<section>
+<span class="num">2</span>
+<h2>Добавьте подписку</h2>
+<p id="guide">Скопируйте ключ. В приложении добавьте подписку из буфера обмена или вставьте ссылку вручную.</p>
+<div class="actions" id="import" hidden>
+<button id="open" class="primary" hidden>Открыть в INCY <span aria-hidden="true">↗</span></button>
+<button id="copy" class="primary"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5V3H4v12h1"/></svg>Скопировать ключ</button>
+</div>
+<p id="feedback" role="status"></p>
+<details open id="manual">
+<summary>Добавить вручную</summary>
+<p>Выделите ссылку и скопируйте её целиком. В приложении выберите добавление подписки по ссылке, вставьте ключ и сохраните.</p>
+<code class="key" dir="ltr" id="key">{{.Key}}</code>
+</details>
+</section>
+<section>
+<span class="num">3</span>
+<h2>Выберите локацию</h2>
+<p>Откройте список серверов в приложении, выберите локацию и включите VPN. При первом запуске разрешите создание VPN-подключения.</p>
+</section>
+</article>
+<footer>Ключ даёт доступ к вашей подписке. Не передавайте его другим.</footer>
+</main>
+<script nonce="{{.Nonce}}">
+"use strict";
+const byID = id => document.getElementById(id);
+const desktop = "https://github.com/Happ-proxy/happ-desktop/releases/latest";
+const incy = "https://github.com/INCY-DEV/incy-platforms#downloads";
+const apple = "https://apps.apple.com/ru/app/incy/id6756943388";
+const stores = {
+ android: {happ:"https://play.google.com/store/apps/details?id=com.happproxy", incy:"https://play.google.com/store/apps/details?id=llc.itdev.incy"},
+ ios: {happ:"https://apps.apple.com/us/app/happ-proxy-utility/id6504287215?platform=iphone", incy:apple},
+ windows:{happ:desktop, incy},
+ mac:{happ:"https://apps.apple.com/us/app/happ-proxy-utility/id6504287215?platform=mac", incy:apple},
+ linux:{happ:desktop, incy}
+};
+function platform() {
+ const ua = navigator.userAgent;
+ if (/Android/i.test(ua)) return "android";
+ if (/iPad|iPhone|iPod/i.test(ua) || (/Macintosh/i.test(ua) && navigator.maxTouchPoints > 1)) return "ios";
+ if (/Windows/i.test(ua)) return "windows";
+ if (/Mac/i.test(ua)) return "mac";
+ return /Linux/i.test(ua) ? "linux" : "android";
+}
+const key = byID("key").textContent;
+const app = byID("app");
+const buttons = document.querySelectorAll("[data-os]");
+const feedback = byID("feedback");
+function selectOS(os) {
+ for (const button of buttons) button.setAttribute("aria-pressed", String(button.dataset.os === os));
+ const auto = app.value === "incy";
+ byID("store").href = stores[os][app.value];
+ byID("store").textContent = "Скачать " + (auto ? "INCY" : "Happ") + " ↗";
+ byID("open").hidden = !auto;
+ byID("copy").classList.toggle("primary", !auto);
+ byID("guide").textContent = auto ? "Откройте INCY и подтвердите добавление. Если приложение не открылось, скопируйте ключ вручную." : "Скопируйте ключ, откройте Happ и добавьте подписку из буфера обмена.";
+ feedback.textContent = "";
+}
+for (const button of buttons) button.onclick = () => selectOS(button.dataset.os);
+app.onchange = () => selectOS(document.querySelector('[aria-pressed="true"]').dataset.os);
+byID("copy").onclick = async () => {
+ try {
+  await navigator.clipboard.writeText(key);
+  feedback.textContent = "Ключ скопирован. Вставьте его в приложение.";
+ } catch {
+  byID("manual").open = true;
+  const range = document.createRange();
+  range.selectNodeContents(byID("key"));
+  const selection = window.getSelection();
+  selection.removeAllRanges();
+  selection.addRange(range);
+  feedback.textContent = "Скопируйте выделенную ссылку вручную.";
+ }
+};
+byID("open").onclick = () => {
+ if (app.value !== "incy" || !key.startsWith("https://")) return;
+ feedback.textContent = "Если Telegram блокирует переход, откройте страницу из бота во внешнем браузере или добавьте ключ вручную.";
+ window.location.href = "incy://import/" + key;
+};
+selectOS(platform());
+for (const id of ["systems","install","import"]) byID(id).hidden = false;
+byID("manual").open = false;
+try { history.replaceState(null, "", "../connect"); } catch {}
+</script>
+</body>
+</html>
