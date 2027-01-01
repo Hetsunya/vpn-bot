@@ -34,7 +34,7 @@ A buyer lock serializes short reservation transactions. Concurrent callers reuse
 
 The transaction locks the payment then the buyer and current grant. A unique application, evidence, entitlement, scheduled job and pending receipt commit together. Duplicate manual checks and webhooks cannot extend twice. The webhook waits for durable processing, never for a panel or Telegram send.
 
-Telegram private callbacks update the current message. A per-message guard coalesces overlapping taps. The displayed progress uses the full verified period. Only a safe snapshot supplies locations and a key. See [screen states and return paths](telegram-ux.md#screens-and-navigation).
+Telegram private callbacks update the current message. A per-message guard coalesces overlapping taps. The displayed progress uses the full verified period. Only a safe snapshot supplies the key. Telegram presents one subscription. Location selection stays in the client. See [screen states and return paths](telegram-ux.md#screens-and-navigation).
 
 ## Receipt recovery
 
@@ -60,4 +60,4 @@ Revocation and changes outrank refresh. Every fifth selection favors oldest due 
 
 ## Embedded device guide
 
-`GET /connect/{canonical-uuid}` shares the feed handler, read capacity, authorization and snapshot validation. On success it renders only the public key in a nonce-protected HTML page. The page uses the existing HTTPS origin and token. It has no provider, panel or database writer. The client imports the original feed URL. See [security boundaries](telegram-ux.md#authorization-and-privacy).
+`GET /connect/{canonical-uuid}` shares the feed handler, read capacity, authorization and snapshot validation. On success it renders only the public key in a nonce-protected HTML page. The page uses the existing HTTPS origin and token. It has no provider, panel or database writer. The guide preserves the authorized path across reloads. The client imports the original feed URL via manual entry or an explicit local app handoff. See [security boundaries](telegram-ux.md#authorization-and-privacy).
