@@ -14,6 +14,11 @@ func TestMasterPolicy(t *testing.T) {
 		ok                bool
 	}{
 		{"remote-only", feed, "2=ams.example:443", nil, true},
+		{"remote-only", feed, "2=ams.example:443,3=par.example:443", []int{}, true},
+		{"remote-only", feed, "2=127.0.0.1:8080", []int{}, false},
+		{"remote-only", feed, "2=ams.example:443,3=ams.example:443", nil, false},
+		{"combined", feed, "2=ams.example:443", []int{1}, false},
+		{"combined", feed, "1=fra.example:443", []int{1, 1}, false},
 		{"combined", feed, "1=fra.example:443,2=ams.example:443", []int{1}, true},
 		{"combined", feed, "2=ams.example:443", nil, false},
 		{"remote-only", feed, "1=fra.example:443", []int{1}, false},
