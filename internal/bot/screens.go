@@ -15,17 +15,13 @@ import (
 	"vpn-bot/internal/service"
 )
 
-// The pinned telebot version predates copy_text. Send native Bot API markup
-// through telebot.Raw for this button and the other buttons in its keyboard.
+// telebot v3.3.8 lacks InlineButton.Style. Both send and edit use this
+// narrow Bot API representation via messageFields.
 type button struct {
-	Text  string    `json:"text"`
-	Style string    `json:"style,omitempty"`
-	Data  string    `json:"callback_data,omitempty"`
-	URL   string    `json:"url,omitempty"`
-	Copy  *copyText `json:"copy_text,omitempty"`
-}
-type copyText struct {
-	Text string `json:"text"`
+	Text  string `json:"text"`
+	Style string `json:"style,omitempty"`
+	Data  string `json:"callback_data,omitempty"`
+	URL   string `json:"url,omitempty"`
 }
 type row []button
 type screen struct {
@@ -46,6 +42,7 @@ func link(label, url string) button    { return button{Text: label, URL: url} }
 func home() button                     { return action("‹ Главное меню", "home") }
 func back(to string) button            { return action("‹ Назад", to) }
 func primary(btn button) button        { btn.Style = "primary"; return btn }
+func success(btn button) button        { btn.Style = "success"; return btn }
 func compact(raw string, limit int) string {
 	name := []rune(strings.Join(strings.Fields(raw), " "))
 	if len(name) <= limit {
@@ -54,21 +51,27 @@ func compact(raw string, limit int) string {
 	return string(name[:limit-1]) + "…"
 }
 func htmlText(v string) string { return html.EscapeString(v) }
-func date(d time.Time) string  { return d.UTC().Format("02.01.2006 · 15:04 UTC") }
-func duration(d time.Duration) string {
+func date(d time.Time) string  { return d.UTC().Format("02.01.2006") }
+
+// Show completed 24-hour units of remaining time, never calendar-day differences.
+func remaining(d time.Duration) string {
 	if d <= 0 {
-		return "0 мин"
-	}
-	if d < time.Minute {
-		return "меньше минуты"
-	}
-	if d < time.Hour {
-		return fmt.Sprintf("%d мин", int(d.Minutes()))
+		return days(0)
 	}
 	if d < 24*time.Hour {
-		return fmt.Sprintf("%d ч", int(d.Hours()))
+		return "менее суток"
 	}
 	return days(int(d / (24 * time.Hour)))
+}
+
+func displayAccess(a service.Access, now time.Time) service.Access {
+	if !a.Until.IsZero() && !a.Until.After(now) {
+		a.Expired = true
+	}
+	if a.Expired || a.Suspended || a.Until.IsZero() {
+		a.Active = false
+	}
+	return a
 }
 
 func days(n int) string {
@@ -110,7 +113,7 @@ func connectButton(a service.Access) (button, bool) {
 	if !ok || err != nil || id.String() != token {
 		return button{}, false
 	}
-	return primary(link("📲 Подключить устройство", prefix+"/connect/"+token)), true
+	return success(link("📲 Подключить устройство", prefix+"/connect/"+token)), true
 }
 
 const unlimited = "Трафик без ограничений"
@@ -129,8 +132,6 @@ func status(a service.Access) string {
 		return "🟠 Доступ пока не настроен"
 	case a.Ready == 0:
 		return "⏳ Настраиваем доступ"
-	case a.Ready < len(a.Locations):
-		return "🟡 Доступна часть серверов"
 	default:
 		return "🟢 Подписка активна"
 	}
@@ -139,47 +140,45 @@ func notice(text string) screen {
 	return screen{Text: "<b>Обратите внимание</b>\n\n" + htmlText(text), Rows: []row{{home()}}}
 }
 func checkoutError(term string) screen {
-	return screen{Banner: "payment", Text: "<b>Не удалось подтвердить создание счёта</b>\n\nЕсли вы уже оплатили счёт, не платите повторно. Проверьте подписку в главном меню.", Rows: []row{{primary(action("К способам оплаты", "plan:"+term))}, {home()}}}
+	return screen{Banner: "payment", Text: "<b>Не удалось подтвердить создание счёта</b>\n\nЕсли вы уже оплатили счёт, не платите повторно. Проверьте подписку в главном меню.", Rows: []row{{action("К способам оплаты", "plan:"+term)}, {home()}}}
 }
-func availability(a service.Access) string {
-	if a.Ready < len(a.Locations) {
-		return fmt.Sprintf("Локации в ключе  ·  <b>%d из %d</b>", a.Ready, len(a.Locations))
+func (b *Bot) mainScreen(a service.Access, recent, firstName string, now time.Time) screen {
+	a = displayAccess(a, now)
+	greeting := "Привет"
+	if name := compact(firstName, 48); name != "" {
+		greeting += ", " + htmlText(name)
 	}
-	return fmt.Sprintf("🌍 Локаций в ключе  ·  <b>%d</b>", a.Ready)
-}
-func (b *Bot) mainScreen(a service.Access, recent string) screen {
-	s := screen{Banner: "main"}
-	if b.brand != "" && !strings.EqualFold(b.brand, "OBHOD VPN") {
-		s.Text = "<b>" + htmlText(b.brand) + "</b>\n\n"
+	welcome := "Добро пожаловать!"
+	// A prior entitlement is positive evidence of a returning subscriber.
+	if !a.Until.IsZero() {
+		welcome = "Рады видеть тебя снова."
 	}
-	s.Text += "<b>" + status(a) + "</b>"
+	s := screen{Banner: "main", Text: "<b>" + greeting + "! 👋</b>\n" + welcome + "\n\n<b>" + status(a) + "</b>"}
 	if recent != "" {
 		s.add(action("Проверить последний счёт", "check:"+recent))
 	}
 	switch {
 	case a.Suspended:
-		s.Text += "\n\nОбратитесь в поддержку. Оплата не снимает приостановку."
+		s.Text += "\n\nОбратись в поддержку. Оплата не снимает приостановку."
 		s.add(action("📊 Моя подписка", "sub"))
-	case a.Active && !a.Expired:
-		s.Text += "\nДо " + date(a.Until)
-		if a.Ready > 0 {
-			s.Text += "\n" + availability(a)
-		} else {
+	case a.Active:
+		s.Text += "\nДо " + date(a.Until) + " — осталось " + remaining(a.Until.Sub(now)) + "."
+		if a.Ready == 0 {
 			s.Text += "\n\nДоступ обновится автоматически. Повторно платить не нужно."
 		}
 		s.add(action("📊 Моя подписка", "sub"))
 		if btn, ok := connectButton(a); ok {
 			s.add(btn)
 		}
-		s.add(action("💳 Продлить подписку", "plans:extend"))
+		s.add(primary(action("💳 Продлить подписку", "plans:extend")))
 	default:
-		s.Text += "\n\nОдна подписка для всех локаций. Выберите срок, затем добавьте ключ в приложение VPN."
-		buy := "💳 Выбрать тариф"
 		if a.Expired {
-			buy = "💳 Продлить подписку"
+			s.add(primary(action("💳 Продлить подписку", "plans:extend")))
+		} else {
+			s.add(success(action("💳 Купить подписку", "plans")))
 		}
-		s.add(primary(action(buy, "plans")))
-		s.add(action("📲 Как подключиться", "help:home"), action("Моя подписка", "sub"))
+		s.add(action("📲 Как подключиться", "help:home"))
+		s.add(action("Моя подписка", "sub"))
 	}
 	if b.support != "" {
 		s.add(link("💬 Поддержка", b.support), action("О сервисе", "about"))
@@ -192,136 +191,72 @@ func paidInvoice() screen {
 	return screen{Banner: "payment", Text: "<b>Счёт оплачен</b>\nСрок подписки обновлён.", Rows: []row{{action("Моя подписка", "sub"), home()}}}
 }
 func receiptProgress(unavailable bool) screen {
-	text := "Настраиваем доступ к серверам.\nЗдесь появится ссылка для подключения."
+	text := "Настраиваем доступ.\nЗдесь появится ссылка для подключения."
 	if unavailable {
 		text = "Пока не удалось получить данные подписки. Проверьте статус позже."
 	}
-	return screen{Banner: "subscription", Text: "<b>Оплата получена</b>\n\n" + text + "\n\n<i>Повторно платить не нужно.</i>", Rows: []row{{primary(action("Проверить статус", "sub"))}, {home()}}}
+	return screen{Banner: "subscription", Text: "<b>Оплата получена</b>\n\n" + text + "\n\n<i>Повторно платить не нужно.</i>", Rows: []row{{action("Проверить статус", "sub")}, {home()}}}
 }
 
 func subscription(a service.Access, now time.Time, paid bool) screen {
-	if !a.Until.IsZero() && !a.Until.After(now) {
-		a.Expired = true
-	}
+	a = displayAccess(a, now)
 	s := screen{Banner: "subscription", Text: "<b>📊 Моя подписка</b>"}
 	if paid {
 		s.Text = "<b>Оплата получена</b>"
 	}
-	s.Text += "\n\n" + status(a)
+	state := status(a)
+	if a.Active && a.Ready > 0 {
+		state = "🟢 Активна"
+	}
+	s.Text += "\n\n" + state
 	switch {
 	case a.Suspended:
 		if !a.Until.IsZero() {
 			s.Text += "\nОплачено до " + date(a.Until)
 		}
-		s.Text += "\n\nОбратитесь в поддержку через главное меню. Оплата не возобновит доступ."
+		s.Text += "\n\nОбратись в поддержку через главное меню. Оплата не возобновит доступ."
 	case a.Expired:
 		if !a.Until.IsZero() {
 			s.Text += "\nСрок истёк " + date(a.Until)
 		}
-		s.Text += "\n\nПродлите подписку, чтобы снова подключиться."
 		s.add(primary(action("💳 Продлить подписку", "plans:renew")))
 	case !a.Active:
 		s.Text += "\n\nПосле оплаты здесь появится ключ для подключения."
-		s.add(primary(action("💳 Выбрать тариф", "plans:sub")))
+		s.add(success(action("💳 Купить подписку", "plans:sub")))
 	default:
-		s.Text += "\n\n<blockquote>"
-		if a.TariffDays > 0 {
-			s.Text += "Последний тариф  ·  <b>" + days(a.TariffDays) + "</b>\n"
-		}
-		s.Text += "До  ·  <b>" + date(a.Until) + "</b>\nОсталось  ·  <b>" + duration(a.Until.Sub(now)) + "</b>"
+		s.Text += "\n\nДействует до: <b>" + date(a.Until) + "</b>\nОсталось: <b>" + remaining(a.Until.Sub(now)) + "</b>"
 		if bar := progress(a, now); bar != "" {
 			s.Text += "\n<code>" + bar + "</code>"
 		}
-		s.Text += "</blockquote>"
-		if a.Ready > 0 || len(a.Locations) > 0 {
-			s.Text += "\n\n" + availability(a)
-		}
-		if a.Ready == 0 {
+		if a.Ready == 0 || a.URL == "" {
 			s.Text += "\n\nПовторим настройку автоматически. Платить ещё раз не нужно."
-		} else if a.Retry {
+			s.add(action("Проверить статус", "sub"))
+			break
+		}
+		if a.Retry {
 			s.Text += "\n\n<i>Обновляем доступ. Изменения ещё не подтверждены.</i>"
 		}
-		if a.URL != "" && a.Ready > 0 {
-			full := s.Text + "\n\n<b>🔑 Ключ подписки</b>\n<code>" + htmlText(a.URL) + "</code>\n<i>Не передавайте ключ другим.</i>"
-			if paid && !fitsCaption(full) {
-				s.add(primary(action("Открыть ключ", "sub")))
-			} else {
-				s.Text = full
-				if btn, ok := connectButton(a); ok {
-					s.add(btn)
-				}
-				var tools row
-				if len([]rune(a.URL)) <= 256 {
-					tools = append(tools, button{Text: "Копировать ключ", Copy: &copyText{a.URL}})
-				}
-				tools = append(tools, action("Локации", "servers"))
-				s.add(tools...)
+		full := s.Text + "\n\n<b>🔑 Ключ подписки</b>\n<code>" + htmlText(a.URL) + "</code>\n<i>Нажми на ключ, чтобы скопировать.</i>"
+		if paid && !fitsCaption(full) {
+			s.add(action("Открыть ключ", "sub"))
+		} else {
+			s.Text = full
+			if btn, ok := connectButton(a); ok {
+				s.add(btn)
 			}
 		}
-		if a.Ready > 0 {
-			s.add(action("💳 Продлить подписку", "plans:renew"))
-		}
-	}
-	if a.Active || a.Suspended {
-		s.add(action("🔄 Обновить", "sub"))
+		s.add(primary(action("💳 Продлить подписку", "plans:renew")))
 	}
 	s.add(home())
 	return s
 }
-func servers(a service.Access, page int) screen {
-	s := screen{Banner: "servers", Text: "<b>Локации в подписке</b>"}
-	const size = 7
-	total := len(a.Locations)
-	if total == 0 {
-		s.Text = "<b>Список локаций пока недоступен</b>\n\nПроверьте список позже."
-	} else if !a.Active {
-		s.Text += "\nВсе локации входят в подписку."
-	} else {
-		s.Text += fmt.Sprintf("\nДоступно  ·  <b>%d из %d</b>", a.Ready, total)
-	}
-	if page < 0 || page > (total-1)/size {
-		page = 0
-	}
-	start := page * size
-	end := min(start+size, total)
-	var names []string
-	for _, loc := range a.Locations[start:end] {
-		name := htmlText(compact(loc.Name, 45))
-		if !a.Active {
-			names = append(names, name)
-			continue
-		}
-		label := "Обновляется"
-		if loc.Ready {
-			label = "В ключе"
-		}
-		names = append(names, "<b>"+name+"</b>  ·  "+label)
-	}
-	if len(names) > 0 {
-		s.Text += "\n\n<blockquote>" + strings.Join(names, "\n") + "</blockquote>"
-	}
-	if a.Active && a.Ready > 0 {
-		s.Text += "\n\n<i>Выберите сервер в приложении VPN.</i>"
-	}
-	var nav row
-	if start > 0 {
-		nav = append(nav, action("‹ Ранее", fmt.Sprintf("servers:%d", page-1)))
-	}
-	if end < total {
-		nav = append(nav, action("Далее ›", fmt.Sprintf("servers:%d", page+1)))
-	}
-	if len(nav) > 0 {
-		s.add(nav...)
-	}
-	s.add(action("Моя подписка", "sub"), home())
-	return s
-}
+
 func instructions(origin string) screen {
 	s := screen{Banner: "instructions", Text: "<b>📲 Подключение устройства</b>\n\nВыберите тариф. После оплаты откройте «Моя подписка» → «Подключить устройство». Там можно выбрать приложение и добавить ключ."}
 	if origin == "sub" {
 		s.add(back("sub"), home())
 	} else {
-		s.add(primary(action("Моя подписка", "sub")))
+		s.add(action("Моя подписка", "sub"))
 		s.add(home())
 	}
 	return s
@@ -332,7 +267,7 @@ func (b *Bot) plans(methods []payment.Method, origin string) screen {
 	if origin == "renew" || origin == "extend" {
 		title = "На сколько продлить подписку?"
 	}
-	s := screen{Banner: "plans", Text: "<b>" + title + "</b>\nВсе локации по одной ссылке\n" + unlimited}
+	s := screen{Banner: "plans", Text: "<b>" + title + "</b>\n" + unlimited}
 	if len(methods) == 0 {
 		s.Text = "<b>Оплата временно недоступна</b>\n\nСейчас нет доступных способов оплаты. Попробуйте позже."
 	} else {
@@ -374,7 +309,7 @@ func prices(t payment.Plan, methods []payment.Method) string {
 	return strings.Join(labels, " / ")
 }
 func (b *Bot) methods(t payment.Plan, methods []payment.Method) screen {
-	s := screen{Banner: "payment", Text: fmt.Sprintf("<b>Выберите способ оплаты</b>\n\n<blockquote>%s  ·  %d дн.\nВсе локации\n%s</blockquote>", term(t.Months), t.Days, unlimited)}
+	s := screen{Banner: "payment", Text: fmt.Sprintf("<b>Выберите способ оплаты</b>\n\n<blockquote>%s  ·  %d дн.\n%s</blockquote>", term(t.Months), t.Days, unlimited)}
 	for i, m := range methods {
 		amount := prices(t, []payment.Method{m})
 		width := max(8, 27-len([]rune(amount)))
@@ -415,21 +350,21 @@ func invoice(p *model.Payment, m payment.Method, state model.InvoiceStatus, mont
 	switch state {
 	case model.Awaiting:
 		if p.ExpiresAt != nil {
-			s.Text += "\n\nОплатите до " + date(*p.ExpiresAt)
+			s.Text += "\n\nОплатите до " + p.ExpiresAt.UTC().Format("02.01.2006 · 15:04 UTC")
 		}
 		if m.Instructions != "" {
 			s.Text += "\n\n" + htmlText(m.Instructions)
 		}
-		s.add(primary(link("Оплатить "+amount, p.PayURL)))
+		s.add(success(link("Оплатить "+amount, p.PayURL)))
 		s.add(action("Проверить оплату", "check:"+p.ID))
 		s.add(link("О данных", "https://telegra.ph/Politika-konfidencialnosti-11-23-30"), link("Соглашение", "https://telegra.ph/Polzovatelskoe-soglashenie-02-11-46"))
 	case model.Expired:
 		s.Text += "\n\nЕсли вы уже оплатили счёт, проверьте статус. Если нет, создайте новый."
 		s.add(action("Проверить оплату", "check:"+p.ID))
-		s.add(primary(action("Новый счёт", "plans")))
+		s.add(action("Новый счёт", "plans"))
 	default:
 		s.Text += "\n\nЕсли деньги списаны, не платите повторно. Проверьте статус чуть позже."
-		s.add(primary(action("Проверить оплату", "check:"+p.ID)))
+		s.add(action("Проверить оплату", "check:"+p.ID))
 	}
 	parent := "plans"
 	if months > 0 {
@@ -465,6 +400,6 @@ func (b *Bot) isAdmin(tgID int64) bool {
 }
 
 func about(brand string) screen {
-	return screen{Banner: "main", Text: "<b>О сервисе " + htmlText(brand) + "</b>\n\nОдна подписка для всех локаций. Если появится новый сервер, обновите список в приложении VPN.\n\n<i>Соблюдайте местное законодательство. Доступность сайтов зависит от сети.</i>",
+	return screen{Banner: "main", Text: "<b>О сервисе " + htmlText(brand) + "</b>\n\nКлюч подписки и инструкции по подключению доступны в разделе «Моя подписка».\n\n<i>Соблюдайте местное законодательство. Доступность сайтов зависит от сети.</i>",
 		Rows: []row{{link("Политика конфиденциальности", "https://telegra.ph/Politika-konfidencialnosti-09-11-54")}, {link("Пользовательское соглашение", "https://telegra.ph/Polzovatelskoe-soglashenie-09-11-25")}, {home()}}}
 }

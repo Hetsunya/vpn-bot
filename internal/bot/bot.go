@@ -204,19 +204,15 @@ func (b *Bot) navigate(c telebot.Context, data string) error {
 		if err != nil {
 			return b.show(c, notice("Не удалось загрузить данные подписки. Попробуйте позже."))
 		}
-		switch route {
-		case "home":
+		if route == "home" {
 			ref, err := b.payService.RecentReference(ctx, user)
 			if err != nil {
 				log.Print("Recent invoice unavailable")
 			}
-			return b.show(c, b.mainScreen(a, ref))
-		case "sub":
-			return b.show(c, subscription(a, time.Now(), false))
-		default:
-			page, _ := strconv.Atoi(arg)
-			return b.show(c, servers(a, page))
+			return b.show(c, b.mainScreen(a, ref, c.Sender().FirstName, time.Now()))
 		}
+		// Old location buttons reopen current access without listing infrastructure.
+		return b.show(c, subscription(a, time.Now(), false))
 	case "plans":
 		return b.show(c, b.plans(b.payService.Methods(), arg))
 	case "plan", "pay":

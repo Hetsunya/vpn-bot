@@ -20,9 +20,9 @@ import (
 // with UPDATE_BOT_PREVIEW=1 after reviewing intentional copy or layout changes.
 func TestScreenGallery(t *testing.T) {
 	b := Bot{brand: "OBHOD VPN", support: "https://example.invalid", defaultPrice: decimal.NewFromInt(3), defaultDurationDays: 30}
-	now := time.Date(2026, 9, 4, 10, 0, 0, 0, time.UTC)
-	until := now.Add(24*30*time.Hour + 2*time.Hour)
-	start := now.AddDate(0, 0, -15)
+	now := time.Date(2027, 1, 1, 10, 0, 0, 0, time.UTC)
+	until := now.Add(24 * 28 * time.Hour)
+	start := now.AddDate(0, 0, -2)
 	active := service.Access{TariffDays: 30, PeriodStart: &start, Active: true, Until: until, Ready: 3, URL: "https://vpn.example/subscription/00000000-0000-4000-8000-000000000000", Locations: []service.Location{{Name: "Амстердам", Ready: true}, {Name: "Хельсинки", Ready: true}, {Name: "Франкфурт", Ready: true}}}
 	partial := active
 	partial.Ready, partial.Retry = 2, true
@@ -44,21 +44,21 @@ func TestScreenGallery(t *testing.T) {
 		Name string
 		View screen
 	}{
-		{"Main menu", b.mainScreen(active, "")}, {"New subscriber", b.mainScreen(empty, "")}, {"Suspended", subscription(service.Access{Suspended: true, Until: until}, now, false)},
+		{"Main menu", b.mainScreen(active, "", "Анна", now)}, {"New subscriber", b.mainScreen(empty, "", "Максим", now)}, {"Suspended", subscription(service.Access{Suspended: true, Until: until}, now, false)},
 		{"Plans", b.plans(methods, "home")},
 		{"Invoice", invoice(p, method, model.Awaiting, 3)},
 		{"My subscription", subscription(active, now, false)},
-		{"Locations", servers(partial, 0)},
+		{"Last day", subscription(active, until.Add(-time.Hour), false)},
 		{"Instructions", instructions("sub")},
-		{"Active subscription", b.mainScreen(active, "example")},
+		{"Active subscription", b.mainScreen(active, "example", "", now)},
 		{"Payment method", b.methods(plan, methods)},
 		{"Multiple methods", b.methods(plan, extras)},
 		{"No subscription", subscription(empty, now, false)},
 		{"Expired subscription", subscription(service.Access{Expired: true, Until: now}, now, false)},
-		{"No servers", servers(empty, 0)},
+		{"Provisioning", subscription(pending, now, false)},
 		{"Paid", receiptProgress(false)},
 		{"Retry pending", subscription(pending, now, true)},
-		{"Partial access", subscription(partial, now, true)},
+		{"Pending renewal", subscription(partial, now, true)},
 		{"Access ready", subscription(active, now, true)},
 		{"Expired invoice", invoice(p, method, model.Expired, 3)},
 		{"Verification error", invoice(p, method, "", 3)},

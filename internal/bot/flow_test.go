@@ -184,7 +184,7 @@ func TestReceiptEditsInvoiceAndOneNotification(t *testing.T) {
 				t.Error("missing receipt")
 			}
 		case 3:
-			if r.URL.Path != "/bottest/editMessageText" || body.Message != 23 || !strings.Contains(body.Text, "Повторим настройку") || !strings.Contains(body.Text, "0 из 1") {
+			if r.URL.Path != "/bottest/editMessageText" || body.Message != 23 || !strings.Contains(body.Text, "Повторим настройку") || strings.Contains(body.Text, "0 из 1") {
 				t.Error("missing retry status")
 			}
 		default:

@@ -75,13 +75,21 @@ func TestMediaNavigationAndCache(t *testing.T) {
 			if err != nil || data.Width != 1200 || h.Filename != name+".png" || r.FormValue("chat_id") != "42" {
 				t.Error("wrong photo upload")
 			}
+			var markup struct {
+				Rows [][]struct {
+					Style string `json:"style"`
+				} `json:"inline_keyboard"`
+			}
+			if err := json.Unmarshal([]byte(r.FormValue("reply_markup")), &markup); err != nil || len(markup.Rows) < 2 || len(markup.Rows[0]) == 0 || len(markup.Rows[1]) == 0 || markup.Rows[0][0].Style != "success" || markup.Rows[len(markup.Rows)-1][0].Style != "" || step == 2 && markup.Rows[1][0].Style != "primary" {
+				t.Errorf("wrong serialized button styles on %s", path)
+			}
 			if step == 1 {
-				if path != "sendPhoto" || r.FormValue("parse_mode") != "HTML" || !strings.Contains(r.FormValue("caption"), "Нет активной") || !strings.Contains(r.FormValue("reply_markup"), "primary") {
+				if path != "sendPhoto" || r.FormValue("parse_mode") != "HTML" || !strings.Contains(r.FormValue("caption"), "Нет активной") {
 					t.Error("invalid photo or keyboard")
 				}
 			} else {
 				var m map[string]string
-				if err := json.Unmarshal([]byte(r.FormValue("media")), &m); err != nil || path != "editMessageMedia" || r.FormValue("message_id") != "37" || m["media"] != "attach://banner" || m["parse_mode"] != "HTML" || !strings.Contains(m["caption"], "&amp;") || !strings.Contains(r.FormValue("reply_markup"), "copy_text") {
+				if err := json.Unmarshal([]byte(r.FormValue("media")), &m); err != nil || path != "editMessageMedia" || r.FormValue("message_id") != "37" || m["media"] != "attach://banner" || m["parse_mode"] != "HTML" || strings.Contains(r.FormValue("reply_markup"), "copy_text") {
 					t.Error("invalid media edit")
 				}
 			}
@@ -98,7 +106,7 @@ func TestMediaNavigationAndCache(t *testing.T) {
 			}
 			switch step {
 			case 3:
-				if path != "editMessageCaption" || req.ID != 37 || !strings.Contains(req.Caption, "активна") {
+				if path != "editMessageCaption" || req.ID != 37 || !strings.Contains(req.Caption, "Активна") {
 					t.Error("expected caption edit")
 				}
 				fmt.Fprint(w, `{"ok":false,"error_code":400,"description":"Bad Request: message is not modified"}`)
@@ -117,8 +125,8 @@ func TestMediaNavigationAndCache(t *testing.T) {
 			t.Error("extra message")
 		}
 	})
-	main := b.mainScreen(service.Access{}, "")
-	sub := subscription(service.Access{Active: true, Until: time.Now().Add(time.Hour), URL: "https://example.org/a?x=a&y=b", Locations: []service.Location{{Ready: true}}, Ready: 1}, time.Now(), false)
+	main := b.mainScreen(service.Access{}, "", "", time.Now())
+	sub := subscription(service.Access{Active: true, Until: time.Now().Add(time.Hour), URL: "https://example.org/subscription/" + demoToken, Locations: []service.Location{{Ready: true}}, Ready: 1}, time.Now(), false)
 	current := func(id string) *telebot.Photo { return &telebot.Photo{File: telebot.File{FileID: id}} }
 	for _, tc := range []struct {
 		id       int
@@ -183,7 +191,7 @@ func TestPhotoFailureAndLongURLFallback(t *testing.T) {
 			}
 			if tc.long {
 				receipt := subscription(a, time.Now(), true)
-				if !fitsCaption(receipt.Text) || receipt.Rows[0][0].Data != "sub" || view.Rows[0][0].Copy != nil {
+				if !fitsCaption(receipt.Text) || receipt.Rows[0][0].Data != "sub" {
 					t.Error("need a short receipt and a full link on demand")
 				}
 			}
