@@ -1,5 +1,7 @@
 # Stage 4.1.1 staging validation
 
+See [Stage 4.1.2](#stage-412-panel-session-recovery) for the current image and session evidence.
+
 ## Baseline and recovery checkpoint
 
 31 December 2026 UTC. PR #7 merged at `1bf9081f536e4234166fa98a214cb6fe129295f3`. [Merged CI and publication](https://github.com/Hetsunya/vpn-bot/actions/runs/53014510057) passed. Verified the OCI revision label of `ghcr.io/hetsunya/vpn-bot@sha256:bb12a60f02e3829f234c9ca423e53afbdd225fbd34b4a929388cf48e5bb74ec7`. Previous local image `vpn-staging-bot:534ca68`, Docker image ID `sha256:a22cd52ce2174b0dcf025c03ef51497efda3751cdd43041c592a61c4bcbfdcf8`. PostgreSQL 16 at v7, one current paid grant through 29 January 2027 UTC, one applied payment and application, one encrypted controller selecting local ID 1. Master ID 2 maps to Amsterdam ID 1. Both panels active, node online, TLS verification enabled, no pending native deletes.
@@ -73,3 +75,41 @@ On 1 January 2027 at 09:24 UTC, the scheduled master probe had cleared the pendi
 Final read-only verification matched the protected baseline. Original HTTPS URL returned 200 with no-store and two valid VLESS links, expected location labels, distinct REALITY parameters and no native ID. The existing Happ subscription can be refreshed without reimport or repurchase. No device-side refresh was required or observed. One active unsuspended paid subscription, one payment and one application. Schema version 9, healthy bot and database, three 204 probes, one provisioned delivery at revision 1/1 with zero consecutive failures, no pending work or lease. Native node online, Xray running and settlement cursor advancing. No panel or host restart. No real payment.
 
 The applied staging upgrade is operational. Classification remains partial because session recovery requires a follow-up deployment and observation, one synthetic deletion required manual intervention, and testnet accounting exceptions remain open. No commercial launch approval. Stage 4.2 remains queued.
+
+## Stage 4.1.2 panel session recovery
+
+**PARTIAL · 1 January 2027 UTC.** Live adapter recovery passed. Natural expiration inside the deployed poller process has not been observed. This update supersedes the earlier image and undeployed-fix notes.
+
+- PR #8 merged as `a883e7ff7d906cfd5bfcdafe6486f67c76d0899b` including `92a5245`. [CI and publication](https://github.com/Hetsunya/vpn-bot/actions/runs/53119451678) succeeded. Pulled `ghcr.io/hetsunya/vpn-bot@sha256:8015634e67b8558d06e4472b9dae451fbbb887e4cf2005c401f9ce6c3e2f9b06` and checked the OCI revision.
+- Kept the previous v9-compatible digest from the baseline locally. Protected configuration, rollback image reference and consistent custom-format PostgreSQL dump under `/root/vpn-stage412` on Frankfurt. Verified the dump catalog, archive decoding and checksums. Roll back only the bot using the saved configuration and previous digest with the current database, fencing the current poller first. The previous image retains the session defect. Never rewind payment data to roll back this image.
+- Changed only the image selection. Stopped the sole writer before starting its replacement at 09:35:14 UTC. No panel or Xray restarts. One bot container and one database container. Schema still 9. Liveness, readiness and worker freshness each returned 204. Advanced only the next validation time of the provisioned job. Successful validation at 09:35:25 UTC, attempt 79, revision 1/1, zero consecutive failures, no pending delivery or deletion.
+- Protected comparison matched the original URL, token, UUID, panel email, private identity, deadline, payments and application. Public 200, no-store, two validated links for Frankfurt and Amsterdam. One client per panel, matching UUID, deadline, enabled status and quota. No duplicate bindings.
+
+### Controlled live check
+
+The [3.13.5 session store](https://github.com/MHSanaei/3x-ui/blob/v3.13.5/internal/web/web.go#L250-L264) uses client cookies. No targeted revocation control for the running bot was identified. A disposable Go test overlay compiled from the merge used the same panel client against Frankfurt over verified HTTPS, with no Telegram, payment or delivery workers. It discarded only its own cookie jar while retaining its cached CSRF token. The transport observed actual responses without substituting status codes. Only the deliberately missing GET used a different API route.
+
+| Request | HTTP | Cumulative logins |
+| --- | --- | --- |
+| Initial catalog | 200 | 1 |
+| Catalog after cookie loss | 401 | 1 |
+| Automatic retry in the same call | 200 | 2 |
+| Genuine missing route | 404 | 2 |
+| Subsequent catalog | 200 | 2 |
+
+The three successful catalogs were identical. No process restart during the test. The bot container retained its start timestamp and zero restarts. This is live evidence for the adapter, distinct from observing the running worker cross the six-hour boundary. No unrelated session was invalidated.
+
+### Bounded worker observation and diagnostics
+
+No session lifetime override was present. The [default](https://github.com/MHSanaei/3x-ui/blob/v3.13.5/internal/web/service/setting.go#L85) is 360 minutes. For this uninterrupted run, inspect shortly after 15:35 UTC and again by 16:45 UTC on 1 January. If interrupted, use a fresh baseline and observe through hour seven plus ten minutes. Do not restart or modify the job for this check.
+
+```sql
+SELECT id, status, last_sync_error, consecutive_failures, sync_attempts,
+       now() - validated_at AS snapshot_age, validated_at, next_sync_at,
+       pending_since, lease_until, desired_revision, delivered_revision
+FROM node_clients;
+```
+
+Keep job identifiers private. Check unchanged container start time and restart count, advancing validation and attempts through expiry, zero sustained failures, current revisions and original two-link HTTP 200. Correlate with sanitized panel authentication events where available. Healthy probes alone do not prove session renewal. If authentication evidence is missing, record uninterrupted delivery separately from a confirmed 401 and retry. Investigate on the first repeated configuration failure or missing scheduled refresh before the three-hour snapshot cutoff. Existing database diagnostics and categorized worker logs suffice for this stage.
+
+F07 and F11 gain live adapter evidence. Retain the prior qualification limits. Native deletion mismatch, 39 unmatched settlements and one account review, recovery, production monitoring, endpoint continuity, physical isolation and Telegram policy remain deferred or open. No financial review was changed.
