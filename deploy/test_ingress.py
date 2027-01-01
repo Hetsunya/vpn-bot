@@ -69,6 +69,9 @@ def main():
         (root / "echo.conf").write_text("""
 server {
     listen 127.0.0.1:8080;
+    # Like Go, the fixture must not independently log the upstream bearer.
+    # Leave logging defaults intact for the public template under test.
+    access_log off;
     location / {
         if ($http_x_forwarded_for != $http_x_real_ip) { return 400; }
         add_header Cache-Control no-store;
