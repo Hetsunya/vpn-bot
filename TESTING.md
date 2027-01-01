@@ -85,6 +85,8 @@ Run `go test ./internal/bot`. For intentional copy changes only, set `UPDATE_BOT
 
 Use the [opt-in local guide and captured previews](docs/telegram-ux.md#preview-and-deployment) for visual review. Exercise all platform selectors, Tab focus, narrow and desktop widths, dark and light modes, long keys and disabled JavaScript. Keep the fixture offline from payments and panels. Browser navigation alone cannot prove an installed client accepted a key.
 
+`TestRepeatGuideAndFeed` exercises reopening and snapshot failure. In the [loopback preview](docs/telegram-ux.md#preview-and-deployment) select each platform, check the address retains the UUID, reload, open in another tab and confirm HTTP 200 without redirects. Check Happ on mobile, Windows and macOS, manual Happ on Linux and INCY on all five. Inspect only synthetic keys. `TestUnifiedPresentation` and `TestMediaNavigationAndCache` check greeting, dates, lack of location controls and serialized send/edit styles.
+
 `TestSubscriptionPeriodAndKey` covers stacked periods, rounding and hidden credentials. `TestTelegramPaymentRouting` and `TestCheckoutRecoveryAndRenewal` exercise payment returns, repeat taps and verification errors. `TestConnectionPage` and `TestSharedDenial` cover escaping, hostile hosts, CSP, missing delivery and denied grants. Keep the race and PostgreSQL integration suites as regression gates for settlement and native provisioning.
 
 ### Native master

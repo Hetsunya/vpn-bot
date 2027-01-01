@@ -128,7 +128,7 @@ noscript a{display:inline-block;padding:12px}
 <h2>Добавьте подписку</h2>
 <p id="guide">Скопируйте ключ. В приложении добавьте подписку из буфера обмена или вставьте ссылку вручную.</p>
 <div class="actions" id="import" hidden>
-<button id="open" class="primary" hidden>Открыть в INCY <span aria-hidden="true">↗</span></button>
+<button id="open" class="primary" hidden>Открыть в Happ ↗</button>
 <button id="copy" class="primary"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5V3H4v12h1"/></svg>Скопировать ключ</button>
 </div>
 <p id="feedback" role="status"></p>
@@ -171,18 +171,29 @@ const key = byID("key").textContent;
 const app = byID("app");
 const buttons = document.querySelectorAll("[data-os]");
 const feedback = byID("feedback");
+// Keep the full HTTPS subscription unchanged, including port and escaped path.
+// Only an explicit user gesture may give it to the selected local handler.
+function importURL(client, os, url) {
+ if (!url.startsWith("https://")) return "";
+ if (client === "incy") return "incy://import/" + url;
+ if (client === "happ" && ["android","ios","windows","mac"].includes(os)) return "happ://add/" + url;
+ return "";
+}
+function selectedOS() { return document.querySelector('[data-os][aria-pressed="true"]').dataset.os; }
 function selectOS(os) {
  for (const button of buttons) button.setAttribute("aria-pressed", String(button.dataset.os === os));
- const auto = app.value === "incy";
+ const name = app.value === "incy" ? "INCY" : "Happ";
+ const auto = Boolean(importURL(app.value, os, key));
  byID("store").href = stores[os][app.value];
- byID("store").textContent = "Скачать " + (auto ? "INCY" : "Happ") + " ↗";
+ byID("store").textContent = "Скачать " + name + " ↗";
  byID("open").hidden = !auto;
+ byID("open").textContent = "Открыть в " + name + " ↗";
  byID("copy").classList.toggle("primary", !auto);
- byID("guide").textContent = auto ? "Откройте INCY и подтвердите добавление. Если приложение не открылось, скопируйте ключ вручную." : "Скопируйте ключ, откройте Happ и добавьте подписку из буфера обмена.";
+ byID("guide").textContent = auto ? "Откройте " + name + " и подтвердите добавление. Если приложение не открылось, скопируйте ключ вручную." : "Скопируйте ключ, откройте Happ и добавьте подписку из буфера обмена.";
  feedback.textContent = "";
 }
 for (const button of buttons) button.onclick = () => selectOS(button.dataset.os);
-app.onchange = () => selectOS(document.querySelector('[aria-pressed="true"]').dataset.os);
+app.onchange = () => selectOS(selectedOS());
 byID("copy").onclick = async () => {
  try {
   await navigator.clipboard.writeText(key);
@@ -198,14 +209,15 @@ byID("copy").onclick = async () => {
  }
 };
 byID("open").onclick = () => {
- if (app.value !== "incy" || !key.startsWith("https://")) return;
+ const target = importURL(app.value, selectedOS(), key);
+ if (!target) return;
  feedback.textContent = "Если Telegram блокирует переход, откройте страницу из бота во внешнем браузере или добавьте ключ вручную.";
- window.location.href = "incy://import/" + key;
+ window.location.href = target;
 };
 selectOS(platform());
 for (const id of ["systems","install","import"]) byID(id).hidden = false;
 byID("manual").open = false;
-try { history.replaceState(null, "", "../connect"); } catch {}
+// Keep the authorized path for reload and reopening. Platform selection stays in the DOM.
 </script>
 </body>
 </html>

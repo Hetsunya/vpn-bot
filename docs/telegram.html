@@ -28,6 +28,7 @@ i{color:var(--muted)}
 .row{display:flex;gap:4px;margin-top:4px}
 .key{flex:1;min-width:0;font:600 14px/40px "Segoe UI",Arial,sans-serif;position:relative;text-align:center;white-space:nowrap;background:var(--btn);border-radius:6px;padding:0 7px;text-overflow:ellipsis;overflow:hidden}
 .primary{background:#187dc6;color:white}
+.success{background:#15845c;color:white}
 .key span{position:absolute;right:5px;top:3px;font:12px/1 "Segoe UI Symbol",sans-serif;opacity:.85}
 </style>
 <header><h1>OBHOD <span>VPN</span> · Telegram screens</h1>
@@ -58,7 +59,7 @@ screens.forEach(({Name,View},i)=>{
   const row=add(frame,"div","row")
   keys.forEach(key=>{
    const el=add(row,"div","key "+(key.style||""),key.text)
-   if(key.url||key.copy_text)add(el,"span","",key.url?"↗":"⧉")
+   if(key.url)add(el,"span","","↗")
   })
  })
 })

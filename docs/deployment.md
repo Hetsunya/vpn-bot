@@ -2,6 +2,8 @@
 
 No production host is configured. This is a manual runbook for a future Linux host with Docker Compose, a local HTTPS proxy and a tested backup destination. See the [Frankfurt staging runbook](frankfurt-staging.md) for the temporary IP certificate, private panel and separate subscription port.
 
+**Staging caution.** The manually built image differs from the release overlay pin. Check [current deployment evidence](stage-4.2.2-validation.md) and [paired nginx routes](operations.md#device-guide-ingress) before recreating the bot.
+
 ## GitHub setup
 
 1. Enable Actions, allow the pinned GitHub and Docker actions, and keep the default token read-only. Allow the publish job to request `packages: write`. Confirm that the repository can write the target GHCR package, especially if a package already exists. The workflow uses the built-in token. It needs no registry password, bot token, application secrets or VPS credentials. See [GitHub's publishing guide](https://docs.github.com/en/actions/tutorials/publish-packages/publish-docker-images).

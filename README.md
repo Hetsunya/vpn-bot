@@ -1,11 +1,11 @@
 # OBHOD VPN bot
 
-A Go service for selling renewable VPN access through a Russian-language Telegram bot. One subscription gives a user one stable URL for all successfully provisioned active nodes. The application is an MVP. [Two-location staging](docs/amsterdam-staging.md) is functional. See the [roadmap](ROADMAP.md) for production checks.
+A Go service for selling renewable VPN access through a Russian-language Telegram bot. One subscription gives a user one stable URL for all successfully provisioned active nodes. The application is an MVP. [Staging ingress requires repair](docs/stage-4.2.2-validation.md) before subscription refresh. See the [roadmap](ROADMAP.md) for production checks.
 
 ## Features and architecture
 
-- Russian Telegram menus, a prepaid-period indicator, copyable subscription keys, manual invoice checks, return links, optional signed webhook and admin statistics.
-- An [embedded device guide and previews](docs/telegram-ux.md) for Android, iOS, Windows, macOS and Linux. Route both `GET /connect/<token>` and `GET /subscription/<token>` through the [same protected HTTPS ingress](docs/operations.md#device-guide-ingress).
+- Russian Telegram menus, a prepaid-period indicator, inline subscription keys, manual invoice checks, return links, optional signed webhook and admin statistics.
+- An [embedded Happ and INCY guide with previews](docs/telegram-ux.md) for Android, iOS, Windows, macOS and Linux. Route both `GET /connect/<token>` and `GET /subscription/<token>` through the [same protected HTTPS ingress](docs/operations.md#device-guide-ingress).
 - Provider-independent checkout with a Crypto Pay adapter. PostgreSQL records the grant and queues a receipt in one transaction. Retryable node work runs independently of message delivery.
 - One [native 3x-ui master](docs/operations.md#native-controller) distributes a client across locations. PostgreSQL stores encrypted controller credentials and a verified VLESS/REALITY snapshot behind the original subscription URL. Independent provisioning is retired. The controller handles remote synchronization. Go delivers business intent through a separate leased job.
 
