@@ -1,6 +1,6 @@
 # Stage 4.3 — Control plane isolation and infrastructure hardening
 
-1 January 2027, UTC. Software and staging checks passed as listed below. No physical separation or commercial launch qualification.
+1–2 January 2027, UTC. Software and staging checks passed as listed below. No physical separation or commercial launch qualification.
 
 ## Initial findings
 
@@ -27,12 +27,28 @@ Before and after, Frankfurt hosts the control plane and a local TCP REALITY inbo
 | PostgreSQL unavailable | Handler tests model unavailable authorization and 503. Startup can fail before HTTP listens. Existing Xray state is independent. | Restore trusted DB access. Check payment history, settlement and job freshness. No live outage induced. |
 | Master unavailable | Simulated feed failure retains matching last-good snapshots within deadline and three-hour limit. Configuration errors invalidate immediately. A host loss also removes colocated services. | Retry through Go. Remote Xray is expected to accept already configured identities until local limits. Renewals and revocations can lag. Actual remote autonomy, cutoff and stale sessions need isolation testing. |
 | Remote offline / reconnect | Prior [native qualification](../deploy/README.md) verified offline detection and recovery. Local traffic can remain available. Membership in the feed is not a reachability probe. | Inspect native retry state and receiver readback. A cleared Go job is insufficient. Prior receiver identity mismatch remains open. |
-| Panel auth expired | Prior isolated cookie loss and a new mock 401 exercise automatic login. Neither proves natural expiry. | See below. Genuine 404 must remain a configuration error. |
+| Panel auth expired | The fixture verifies a 401 and one retry. The deployed bot logged back in six hours after its first login. | See the observation below for limits. Genuine 404 remains a configuration error. |
 
-## Qualification limits and next work
+## Final read-only verification
 
-Local Go unit, race-enabled PostgreSQL integration, vet, module verification, lint, vulnerability scan, deployment unit and Compose checks passed. The new release check and token-redacted HTTPS smoke passed on staging. CI exercises nginx in Docker, node automation, the release image build, restart, persistence and image scan. No physical master separation, real client import, ISP diagnosis or destructive outage test.
+At 08:09–08:10 UTC on 2 January, the single release bot still ran the pinned `680aaef` image with zero restarts. The live release check verified the digest, release settings, loopback binding, unpublished database and all nine migration checksums. PostgreSQL application sessions lacked superuser, database creation and role creation privileges. All three internal probes (`/livez`, `/healthz` and `/workersz`) returned 204. Public requests for `/healthz`, `/workersz` and `/panel` returned 404.
 
-Natural session expiry is **pending**. The earlier baseline was interrupted. The release bot started at 20:43 UTC with a valid snapshot. Its first authenticated refresh was due around 21:41 UTC. Use the first confirmed login as the anchor, then sample at six hours and again through seven hours plus ten minutes (approximately 03:41–04:51 UTC on 2 January if that login occurred on schedule). Follow [worker diagnostics](stage-4.1.1-staging-validation.md#bounded-worker-observation-and-diagnostics). Verify unchanged process start, progressing validation, no sustained failures, two links and authentication evidence. If auth evidence is missing, record only uninterrupted delivery.
+The protected comparison matched the original paid URL and token, email, UUID, native ID, deadline, payment history and application evidence. The HTTPS feed returned 200 with exactly the two approved TCP REALITY destinations on 443 and distinct public keys. Two guide requests also returned 200. Both routes used no-store. Only bindings 1 and 2 remained. Amsterdam was online, clean and matched the master on identity, deadline, enabled state and receiver key. No outstanding delivery or native cleanup was observed.
+
+SSH worked to both hosts. Both had active default-deny UFW rules and boot enablement. Neither had experimental listeners or allows for 2443 or 3443. Panel services still use wildcard listeners protected by host rules. Amsterdam admits the master to the management port. Review Frankfurt's extra Docker bridge allowance and both hosts' root and password SSH policies. Boot enforcement still needs a supervised reboot. The installed nginx configuration remained unchanged.
+
+## Natural session observation
+
+The release bot started on 1 January at 20:43:17 UTC. The Frankfurt panel had been running since 31 December at 07:04:58 UTC. The panel journal recorded successful logins from the bot container on 1 January at 21:40:59 and 2 January at 03:41:08. The second login occurred six hours and nine seconds later, consistent with the default 360-minute session lifetime. Neither service restarted and no session was deliberately invalidated.
+
+Automatic reauthentication was observed. The exact rejection and expiry trigger were **not logged**. The [client](../internal/client/panel/client.go) retries authentication once on 401 or 403. Only the fixture establishes the specific 401 sequence. Subsequent successful panel reads are evidenced by snapshot validation advancing from 20:40:59 on 1 January to 07:41:14 on 2 January. The job was provisioned with matching revisions, zero consecutive failures and next refresh due at 08:41:14. No sustained error sequence appeared in the release logs. The final feed returned 200. Sampling cannot establish uninterrupted availability. The earlier 503s preceded this window and involved binding drift.
+
+## Automated checks and limits
+
+Local Go unit, race-enabled PostgreSQL integration, vet, module verification, lint, vulnerability scan, deployment unit and Compose checks passed. The new release check and token-redacted HTTPS smoke passed on staging. [PR CI on 3467ae0](https://github.com/Hetsunya/vpn-bot/actions/runs/53197923183) passed test, PostgreSQL integration and container jobs. The initial Docker test caught the mock upstream independently writing the synthetic bearer to its access log. Disabled that log in the fixture only. The assertion still checks combined Docker output for the random token after requests. It passed with the candidate nginx template. This verifies the fixture and template, not every live logging layer.
+
+Frankfurt and Amsterdam still have reported external connectivity problems. In an independent freeze-check supplied by the owner, a Russian residential Rostelecom connection downloaded data from 389 of 435 test points, including retry successes. This supports evaluating other hosting networks later. It does not identify a cause for either VPS. No provider evaluation, transport experiments or end-user connectivity tests were performed in this stage. Endpoint success does not establish tunnel usability from affected networks.
+
+## Remaining work
 
 Review [credential exposure](credential-rotation.md), residual SSH and bridge privileges, unused master API grants, historical testnet attribution, native deletion exceptions, device handoff, endpoint continuity and Telegram payment policy before launch. Follow the [release and rollback guide](staging-release.md). For Stage 4.4 prioritize encrypted off-site PostgreSQL, master and receiver SQLite, certificates, REALITY and matching key versions. Automate integrity checks, retain a payment-aware recovery journal and rehearse a fenced restore. Measure the 15-minute RPO and two-hour RTO before committing to them.
