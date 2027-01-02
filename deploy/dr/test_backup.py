@@ -108,7 +108,10 @@ class BackupTest(unittest.TestCase):
             repo.restore(payload)
         data = next(p for p in (self.root / "encrypted-receiver/data").rglob("*") if p.is_file())
         data.chmod(0o600)  # Only this disposable restic pack, normally read-only.
-        data.write_bytes(b"corruption")
+        # A same-size damaged pack exercises authenticated reads, not transport retries for short reads.
+        damaged = bytearray(data.read_bytes())
+        damaged[0] ^= 1
+        data.write_bytes(damaged)
         with self.assertRaises(subprocess.CalledProcessError):
             repo.exec("check", "--read-data")
 

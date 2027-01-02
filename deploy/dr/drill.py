@@ -15,7 +15,7 @@ import uuid
 
 import assess
 from backup import Repository, log, make_bundle, validate
-from state import COMMON, MASTER, digest, require, run, sandbox
+from state import COMMON, MASTER, PROOF, require, run, sandbox
 
 BASE = Path(__file__).resolve().parents[2]
 REV = "680aaeff30e1a40ca646fd0c0320395818e5551e"
@@ -171,8 +171,21 @@ def test_service(db, folder):
     # A same-schema upgrade preflight cannot change the payment or entitlement proof.
     run(*bot(db), "--rm", CANDIDATE, "-migrate-only")
     require(db.query(PROOF) == (folder / "proof").read_text().strip(), "schema_or_data_changed")
+    # An unreachable synthetic master causes only delivery retry bookkeeping.
+    stable_job = """select to_jsonb(n) - array['status','sync_attempts','last_sync_error',
+        'consecutive_failures','pending_since','next_sync_at','updated_at'] from node_clients n"""
+    expected_job = db.query(stable_job)
+    expected = [r for r in db.query(PROOF).splitlines() if not r.startswith("node_clients|")]
+    for image, phase in [(CANDIDATE, "candidate"), (BOT, "rollback")]:
+        serve(db, proxy, image, phase)
+        actual = [r for r in db.query(PROOF).splitlines() if not r.startswith("node_clients|")]
+        require(actual == expected and db.query(stable_job) == expected_job, "unintended_mutation")
+        log("routes_and_state_verified", phase=phase)
+
+
+def serve(db, proxy, image, phase):
     started = time.monotonic()
-    with process(*bot(db), "-d", BOT) as cid:
+    with process(*bot(db), "-d", image) as cid:
         for _ in range(35):
             try:
                 run("docker", "exec", cid, "/app/vpn-bot", "-healthcheck")
@@ -181,7 +194,7 @@ def test_service(db, folder):
                 time.sleep(1)
         else:
             raise RuntimeError("health")
-        log("application_ready", seconds=elapsed(started))
+        log("application_ready", phase=phase, seconds=elapsed(started))
         with process("docker", "run", "--pull=never", "--network", "container:" + db.container, "-d",
                      "-v", f"{proxy}/etc/nginx/conf.d:/etc/nginx/conf.d:ro",
                      "-v", f"{proxy}/root/cert:/root/cert:ro", "nginx:alpine") as nginx:
@@ -192,8 +205,10 @@ def test_service(db, folder):
             else:
                 raise RuntimeError("isolated_worker")
             for route in ["subscription", "connect"]:
-                body = run("docker", "exec", nginx, "curl", "--retry", "5", "--retry-connrefused",
-                           "-fsSk", f"https://127.0.0.1:8443/{route}/{TOKEN}")
+                response = run("docker", "exec", nginx, "curl", "--retry", "5", "--retry-connrefused",
+                               "-fsSk", "-w", "%{http_code}", f"https://127.0.0.1:8443/{route}/{TOKEN}")
+                require(response.endswith(b"200"), "route_status")
+                body = response[:-3]
                 if route == "connect":
                     require(TOKEN.encode() in body, "guide_token")
                 else:
@@ -207,8 +222,10 @@ def test_service(db, folder):
 
 def drill(root, binary):
     pg = json.loads(run("docker", "image", "inspect", "postgres:16-alpine"))[0]["RepoDigests"][0]
-    require(json.loads(run("docker", "image", "inspect", BOT))[0]["Config"]["Labels"]
-            ["org.opencontainers.image.revision"] == REV, "bot_image")
+    for image, rev in [(BOT, REV), (CANDIDATE, "33ad764df9ecc92927d37acefde0b01943bcf348")]:
+        info = json.loads(run("docker", "image", "inspect", image))[0]
+        require(image in info["RepoDigests"] and
+                info["Config"]["Labels"]["org.opencontainers.image.revision"] == rev, "bot_image")
     repos = {kind: config(root, pg, kind) for kind in ("master", "receiver")}
     source = root / "source"
     with fixture(source, binary, pg) as db:

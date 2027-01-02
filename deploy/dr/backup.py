@@ -202,6 +202,8 @@ def main():
     args = parser.parse_args()
     private(CONF)
     private(CONF / "host.json")
+    if (CONF / "backend.env").exists():
+        private(CONF / "backend.env")
     cfg = json.loads((CONF / "host.json").read_text())
     require(0 < cfg["max_age"] <= 86400, "invalid_max_age")
     require(cfg["panel_version"] == "3.13.5", "unqualified_panel")
