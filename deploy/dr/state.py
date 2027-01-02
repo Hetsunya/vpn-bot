@@ -152,7 +152,8 @@ def archive_config(root, target, kind):
     tls = root / ("root/cert/ip" if kind == "master" else "etc/vpn-node/tls")
     for filename in ("privkey.pem", "fullchain.pem"):
         key = tls / filename
-        require(key.resolve().is_relative_to(tls.parent.resolve()) and key.is_file()
+        tree = root / ("root/cert/ip" if kind == "master" else "etc/vpn-node")
+        require(not tree.is_symlink() and key.resolve().is_relative_to(tree.resolve()) and key.is_file()
                 and key.stat().st_size, "missing_tls_material")
     if kind == "receiver":
         for p in ("config", "admin.json", "node.json", "renew.sh", "tls"):

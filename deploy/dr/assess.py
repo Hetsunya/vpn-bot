@@ -80,7 +80,8 @@ def compare(db, master, receiver, policy, confirmed=None):
     if nodes != [(node["id"], node["address"], node["port"], 1, 1)] or children:
         problems.add("registration")
     targets = {int(k): v for k, v in policy["targets"].items()}
-    if not keys or keys.keys() != targets.keys() or len({v[2] for v in keys.values()}) != len(keys):
+    if (not keys or keys.keys() != targets.keys() or len({v[2] for v in keys.values()}) != len(keys)
+            or any((targets[i]["node"], targets[i]["port"]) != v[:2] for i, v in keys.items())):
         problems.add("catalog")
     expected_remote = [v[1:] for v in keys.values() if v[0] == node["id"]]
     if (not remote or any(v[0] for v in remote.values()) or

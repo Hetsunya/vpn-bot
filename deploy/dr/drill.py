@@ -260,6 +260,14 @@ def drill(root, binary):
         db.restore(master)
         log("database_restored", seconds=elapsed(tick))
         require(not assess.compare(db, master, receiver, POLICY, CONFIRMED), "comparison")
+        require("external_ledger_unverified" in assess.compare(db, master, receiver, POLICY), "missing_export")
+        with tempfile.TemporaryDirectory(dir=root) as tmp:
+            copy = Path(tmp) / "panel.db"
+            shutil.copyfile(receiver / "panel.db", copy)
+            with closing(sqlite3.connect(copy)) as con:
+                con.executescript("delete from client_inbounds; update inbounds set port=8443;")
+            issues = assess.compare(db, master, Path(tmp), POLICY, CONFIRMED)
+            require({"membership", "receiver_reality"} <= issues, "receiver_drift")
         for table in ("payments", "payment_applications"):
             cols = "user_tg_id,provider,invoice_id,amount,asset" if table == "payments" else "payment_id,subscription_id"
             require(db.query(f"with attempted as (insert into {table}({cols}) select {cols} from {table}"
@@ -274,5 +282,10 @@ def drill(root, binary):
 
 if __name__ == "__main__":
     os.umask(0o077)
-    with tempfile.TemporaryDirectory() as work:
-        drill(Path(work), Path(sys.argv[1]).resolve())
+    try:
+        with tempfile.TemporaryDirectory() as work:
+            drill(Path(work), Path(sys.argv[1]).resolve())
+    except subprocess.SubprocessError as exc:
+        # Docker arguments can include synthetic credentials and bearer paths.
+        log("drill_command_failed", reason=type(exc).__name__, line=exc.__traceback__.tb_next.tb_lineno)
+        sys.exit(1)

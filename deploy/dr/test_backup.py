@@ -120,8 +120,11 @@ class BackupTest(unittest.TestCase):
             backup.validate(self.root, "site", "receiver")
         for p in ("host.tar.gz", "panel.db"):
             (self.root / p).write_text("corrupt")
+        (self.root / "manifest.json").write_text('{"format":1}')
+        with self.assertRaisesRegex(ValueError, "incomplete_manifest"):
+            backup.validate(self.root, "site", "receiver")
         m = dict(host="site", kind="receiver", format=1, key_version="1", panel_version="3.13.5",
-                 run="0" * 32, started=1, panel_end=2, finished=3, files={})
+                 run="0" * 32, started=1, panel_end=2, finished=3, files={}, paths=[], panel={})
         (self.root / "manifest.json").write_text(json.dumps(m))
         with self.assertRaisesRegex(ValueError, "checksum"):
             backup.validate(self.root, "site", "receiver")

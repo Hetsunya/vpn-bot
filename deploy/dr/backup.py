@@ -77,12 +77,16 @@ def validate(folder, host, kind):
             all(p.is_file() and not p.is_symlink() and p.stat().st_size for p in folder.iterdir()),
             "incomplete_bundle")
     m = json.loads((folder / "manifest.json").read_bytes())
+    require(isinstance(m, dict) and {"format", "host", "kind", "run", "key_version", "panel_version",
+            "started", "panel_end", "finished", "paths", "panel", "files"} <= m.keys(),
+            "incomplete_manifest")
     require(m["format"] == 1 and m["host"] == host and m["kind"] == kind and
             kind in ("master", "receiver") and re.fullmatch("[0-9a-f]{32}", m["run"]) and
-            m["key_version"] and m["panel_version"] and
+            m["key_version"] and m["panel_version"] == "3.13.5" and
             0 < m["started"] <= m.get("pg_end", m["panel_end"]) <= m["panel_end"] <= m["finished"]
             <= time.time() + 30, "manifest_invalid")
     if kind == "master":
+        require({"pg_end", "pg", "image", "pg_image", "revision"} <= m.keys(), "incomplete_manifest")
         require(m["pg"]["schema"] == 9 and m["pg"]["major"] == 16 and len(m["pg"]["migrations"]) == 9
                 and re.fullmatch("[0-9a-f]{40}", m["revision"]) and
                 all(re.fullmatch(r"[a-z0-9./:_-]+@sha256:" + HEX, m[k]) for k in ("image", "pg_image")),
@@ -202,7 +206,7 @@ def main():
     args = parser.parse_args()
     private(CONF)
     private(CONF / "host.json")
-    if (CONF / "backend.env").exists():
+    if (CONF / "backend.env").exists() or (CONF / "backend.env").is_symlink():
         private(CONF / "backend.env")
     cfg = json.loads((CONF / "host.json").read_text())
     require(0 < cfg["max_age"] <= 86400, "invalid_max_age")
