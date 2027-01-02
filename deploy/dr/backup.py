@@ -121,7 +121,7 @@ class Repository:
         return run(*self.command, *args, env=env, cwd=cwd, timeout=timeout)
 
     def snapshots(self):
-        items = json.loads(self.exec("snapshots", "--json"))
+        items = json.loads(self.exec("snapshots", "--json")) or []
         require(all(s["hostname"] == self.host and TAG in (s.get("tags") or [])
                     and re.fullmatch(HEX, s["id"]) for s in items), "mixed_repository")
         return sorted(items, key=lambda s: datetime.fromisoformat(s["time"]), reverse=True)
@@ -204,6 +204,7 @@ def main():
     private(CONF / "host.json")
     cfg = json.loads((CONF / "host.json").read_text())
     require(0 < cfg["max_age"] <= 86400, "invalid_max_age")
+    require(cfg["panel_version"] == "3.13.5", "unqualified_panel")
     WORK.mkdir(mode=0o700, exist_ok=True)
     start = time.monotonic()
     with lock(WORK), tempfile.TemporaryDirectory(dir=WORK) as tmp:

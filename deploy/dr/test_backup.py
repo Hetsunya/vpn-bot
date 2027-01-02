@@ -107,6 +107,7 @@ class BackupTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "destination_exists"):
             repo.restore(payload)
         data = next(p for p in (self.root / "encrypted-receiver/data").rglob("*") if p.is_file())
+        data.chmod(0o600)  # Only this disposable restic pack, normally read-only.
         data.write_bytes(b"corruption")
         with self.assertRaises(subprocess.CalledProcessError):
             repo.exec("check", "--read-data")

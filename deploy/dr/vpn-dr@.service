@@ -2,11 +2,11 @@
 Description=VPN recovery repository operation %i
 Wants=network-online.target
 After=network-online.target
-ConditionPathExists=/etc/vpn-dr/host.json
 
 [Service]
 Type=oneshot
 UMask=0077
+Environment=GIT_OPTIONAL_LOCKS=0
 EnvironmentFile=-/etc/vpn-dr/backend.env
 ExecStart=/usr/bin/python3 -EsB /usr/local/lib/vpn-dr/dr/backup.py %i
 RuntimeDirectory=vpn-dr
