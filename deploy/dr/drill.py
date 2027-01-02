@@ -1,0 +1,227 @@
+"""Synthetic Linux drill. Requires pre-pulled images, checksum-verified panel and restic."""
+from contextlib import contextmanager, closing
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+import uuid
+
+import assess
+from backup import Repository, log, make_bundle, validate
+from state import COMMON, MASTER, digest, require, run, sandbox
+
+BASE = Path(__file__).resolve().parents[2]
+REV = "680aaeff30e1a40ca646fd0c0320395818e5551e"
+BOT = "ghcr.io/hetsunya/vpn-bot@sha256:f1821c59a2ae9ee879a2cb7ba3f2a7b84f798973f8cb85b41283cfaede8ae389"
+TARGETS = "1=fra.example:443,2=ams.example:443"
+ADMIN = "https://127.0.0.1:2053/manage"
+SUB = "https://127.0.0.1:2096/sub"
+CATALOG = hashlib.sha256(f"combined|{TARGETS}|{ADMIN}|{SUB}[1]".encode()).hexdigest()
+ENV = ["BOT_TOKEN=synthetic", "BOT_USERNAME=fixture_bot", "CRYPTO_ENABLED=false",
+       "DB_HOST=127.0.0.1", "DB_NAME=vpn", "DB_USER=owner", "DB_PASSWORD=synthetic",
+       "DB_SSL_MODE=disable", "DB_PORT=5432", "DEFAULT_SUB_PRICE=1.00",
+       "PUBLIC_BASE_URL=https://vpn.example:8443", "MASTER_TOPOLOGY=combined",
+       "MASTER_TARGETS=" + TARGETS, "MASTER_SUB_URL=" + SUB, "WEBHOOK_ADDR=:8080",
+       "PANEL_KEY=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="]
+CLIENT = str(uuid.uuid4())
+TOKEN = str(uuid.uuid4())
+DEADLINE = (int(time.time()) + 86400) * 1000
+CONFIRMED = [["cryptobot", "fixture", "42"]]
+POLICY = dict(node=dict(id=1, address="ams.example", port=2053),
+              targets={"1": dict(node=None, host="fra.example", port=443),
+                       "2": dict(node=1, host="ams.example", port=443)})
+
+
+def write(root, path, value="fixture"):
+    dest = root / path
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_text(value)
+
+
+def fixture(root, binary, pg):
+    for p in COMMON + MASTER + ["etc/systemd/system/x-ui.service", "etc/ufw/user.rules",
+                               "etc/ufw/user6.rules", "etc/vpn-node/config", "etc/vpn-node/admin.json",
+                               "etc/vpn-node/node.json", "etc/vpn-node/renew.sh", "etc/vpn-node/tls/key"]:
+        if p not in ("etc/systemd/system", "etc/ufw", "etc/nginx", "root/cert/ip",
+                     "opt/vpn-bot/migrations", "opt/vpn-bot/deploy"):
+            write(root, p)
+    shutil.copytree(BASE / "migrations", root / "opt/vpn-bot/migrations")
+    write(root, "opt/vpn-bot/deploy/version", REV)
+    write(root, "etc/nginx/conf.d/default.conf", (BASE / "deploy/nginx-staging.conf").read_text())
+    cert = root / "root/cert/ip"
+    cert.mkdir(parents=True)
+    run("openssl", "req", "-x509", "-nodes", "-newkey", "rsa:2048", "-days", "1",
+        "-subj", "/CN=vpn.example", "-keyout", cert / "privkey.pem", "-out", cert / "fullchain.pem")
+    panel = root / "etc/x-ui"
+    panel.mkdir()
+    run("docker", "run", "--pull=never", "--network", "none", "--rm", "--user", str(os.getuid()),
+        "-v", f"{panel}:/etc/x-ui", "-v", f"{binary}:/x-ui:ro", "-w", "/tmp",
+        "ubuntu:24.04", "/x-ui", "migrate")
+    with closing(sqlite3.connect(panel / "x-ui.db")) as db:
+        db.execute("pragma journal_mode=WAL")
+        db.execute("insert into clients(id,email,uuid,sub_id,expiry_time,enable) values(1,'fixture',?,'private',?,1)",
+                   (CLIENT, DEADLINE))
+        db.execute("""insert into nodes(id,name,address,port,api_token,enable,guid)
+                   values(1,'receiver','ams.example',2053,'fixture',1,'fixture')""")
+        links = []
+        for i, host in enumerate(["fra.example", "ams.example"], start=1):
+            stream = dict(network="tcp", security="reality", realitySettings=dict(
+                privateKey=f"private{i}", settings=dict(publicKey=f"public{i}"), shortIds=["abcd"],
+                target="example.org:443", serverNames=["example.org"]))
+            db.execute("""insert into inbounds(id,port,protocol,tag,enable,node_id,stream_settings)
+                       values(?,443,'vless',?,1,?,?)""",
+                       (i, host, None if i == 1 else 1, json.dumps(stream)))
+            db.execute("insert into client_inbounds(client_id,inbound_id) values(1,?)", (i,))
+            links.append(f"vless://{CLIENT}@{host}:443?type=tcp&security=reality&pbk=public{i}"
+                         "&sid=abcd&sni=example.org&encryption=none")
+        db.commit()
+    with sandbox(pg, "owner", "vpn") as db:
+        init = dict(Name="fixture", PanelURL=ADMIN, PanelUsername="synthetic",
+                    PanelPassword="fake", InboundIDs=[1])
+        run(*bot(db), "--rm", "-i", BOT, "-init-controller", data=json.dumps(init).encode())
+        feed = "\n".join(links)
+        db.query(f"""
+        insert into users(tg_id) values(42);
+        insert into subscriptions(user_tg_id,client_email,panel_client_id,subscription_token,subscription_url,expires_at)
+        values(42,'fixture','{CLIENT}','{TOKEN}','https://vpn.example:8443/subscription/{TOKEN}',
+               to_timestamp({DEADLINE}/1000) at time zone 'UTC');
+        update node_clients set client_email='fixture', native_id='private',status='provisioned',
+          config_uri='{feed}',delivered_until=to_timestamp({DEADLINE}/1000),validated_at=now(),
+          delivered_revision=desired_revision,pending_since=null,catalog_id='{CATALOG}',next_sync_at=now();
+        insert into payments(user_tg_id,provider,provider_account,invoice_id,amount,asset,status,duration_days,order_version)
+        values(42,'cryptobot','fixture','42',1,'USD','applied',30,1);
+        insert into payment_applications(payment_id,subscription_id,sync_status)
+        select p.id,s.id,'synced' from payments p,subscriptions s;
+        insert into settlement_evidence(payment_id,provider,account,invoice,user_tg_id,amount,asset,term_days,paid_through,order_version)
+        select p.id,p.provider,p.provider_account,p.invoice_id,p.user_tg_id,p.amount,p.asset,30,s.expires_at,1
+        from payments p,subscriptions s;
+        insert into settlement_review(provider,account,invoice,reason)
+        select 'cryptobot','fixture',i::text,case when i=1 then 'historical' else 'unmatched' end
+        from generate_series(1,40) i;
+        """)
+        yield db
+
+
+def bot(db):
+    return ["docker", "run", "--pull=never", "--network", "container:" + db.container, "--read-only",
+            "--cap-drop=ALL", "--security-opt=no-new-privileges"] + [x for e in ENV for x in ("-e", e)]
+
+
+@contextmanager
+def process(*command):
+    cid = run(*command).decode().strip()
+    try:
+        yield cid
+    finally:
+        run("docker", "rm", "-f", cid)
+
+
+def elapsed(start):
+    return round(time.monotonic() - start, 3)
+
+
+def config(root, pg, kind):
+    conf = root / ("conf-" + kind)
+    conf.mkdir(mode=0o700)
+    write(conf, "password", uuid.uuid4().hex)
+    write(conf, "repository", str(root / ("encrypted-" + kind)))
+    cmd = ["restic", "--password-file", conf / "password", "--repository-file", conf / "repository"]
+    run(*cmd, "init")
+    cfg = dict(repository_id=json.loads(run(*cmd, "cat", "config"))["id"], kind=kind, host=kind,
+               pg_image=pg, revision=REV, image=BOT, panel_version="3.13.5", key_version="fixture",
+               max_age=900, hours=48, daily=14, weekly=8, monthly=6)
+    return Repository(conf, cfg)
+
+
+def test_service(db, folder):
+    proxy = folder.parent / "proxy"
+    with tarfile.open(folder / "host.tar.gz") as tar:
+        for path in ["etc/nginx/conf.d/default.conf", "root/cert/ip/privkey.pem", "root/cert/ip/fullchain.pem"]:
+            write(proxy, path, tar.extractfile(path).read().decode())
+    started = time.monotonic()
+    with process(*bot(db), "-d", BOT) as cid:
+        for _ in range(35):
+            try:
+                run("docker", "exec", cid, "/app/vpn-bot", "-healthcheck")
+                break
+            except subprocess.CalledProcessError:
+                time.sleep(1)
+        else:
+            raise RuntimeError("health")
+        log("application_ready", seconds=elapsed(started))
+        with process("docker", "run", "--pull=never", "--network", "container:" + db.container, "-d",
+                     "-v", f"{proxy}/etc/nginx/conf.d:/etc/nginx/conf.d:ro",
+                     "-v", f"{proxy}/root/cert:/root/cert:ro", "nginx:alpine") as nginx:
+            for _ in range(30):
+                if db.query("select status='retry' and consecutive_failures>0 from node_clients") == "t":
+                    break
+                time.sleep(1)
+            else:
+                raise RuntimeError("isolated_worker")
+            for route in ["subscription", "connect"]:
+                body = run("docker", "exec", nginx, "curl", "--retry", "5", "--retry-connrefused",
+                           "-fsSk", f"https://127.0.0.1:8443/{route}/{TOKEN}")
+                require(body, "empty_route")
+    require(db.query("select count(*) from settlement_review where resolved_at is null") == "40", "review")
+    require(db.query("select count(*) from payment_applications") == "1", "applications")
+
+
+def drill(root, binary):
+    pg = json.loads(run("docker", "image", "inspect", "postgres:16-alpine"))[0]["RepoDigests"][0]
+    require(json.loads(run("docker", "image", "inspect", BOT))[0]["Config"]["Labels"]
+            ["org.opencontainers.image.revision"] == REV, "bot_image")
+    repos = {kind: config(root, pg, kind) for kind in ("master", "receiver")}
+    source = root / "source"
+    with contextmanager(fixture)(source, binary, pg) as db:
+        for kind, repo in repos.items():
+            parent = root / kind
+            parent.mkdir()
+            start = time.monotonic()
+            folder = parent / "bundle"
+            if kind == "receiver":
+                with closing(sqlite3.connect(source / "etc/x-ui/x-ui.db")) as con:
+                    con.executescript("""delete from client_inbounds where inbound_id=1;
+                    delete from inbounds where id=1; update inbounds set node_id=null; delete from nodes;""")
+            m = make_bundle(folder, repo.cfg, source, db)
+            validate(folder, kind, kind)
+            repo.publish(parent, m)
+            repo.exec("check", "--read-data")
+            log("backup", kind=kind, seconds=elapsed(start),
+                bytes=sum(f.stat().st_size for f in folder.iterdir()),
+                repository_bytes=sum(f.stat().st_size for f in (root / ("encrypted-" + kind)).rglob("*") if f.is_file()))
+            shutil.rmtree(parent)
+    shutil.rmtree(source)
+    start = time.monotonic()
+    for kind, repo in repos.items():
+        repo.restore(root / kind)
+    log("both_restored", seconds=elapsed(start))
+    master = root / "master/bundle"
+    receiver = root / "receiver/bundle"
+    tick = time.monotonic()
+    with sandbox(pg, "owner", "vpn") as db:
+        db.restore(master)
+        log("database_restored", seconds=elapsed(tick))
+        require(not assess.compare(db, master, receiver, POLICY, CONFIRMED), "comparison")
+        for table in ("payments", "payment_applications"):
+            cols = "user_tg_id,provider,invoice_id,amount,asset" if table == "payments" else "payment_id,subscription_id"
+            require(db.query(f"with attempted as (insert into {table}({cols}) select {cols} from {table}"
+                             " on conflict do nothing returning 1) select count(*) from attempted") == "0", "duplicate")
+        test_service(db, master)
+        log("validated", seconds=elapsed(start))
+        db.query("update subscriptions set suspended=true")
+        issues = assess.compare(db, master, receiver, POLICY, [["cryptobot", "fixture", "missing"]])
+        require({"revision_or_pending", "client_identity_or_deadline", "confirmed_without_application"} <= issues,
+                "conflict_not_detected")
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    with tempfile.TemporaryDirectory() as work:
+        drill(Path(work), Path(sys.argv[1]).resolve())

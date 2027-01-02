@@ -141,3 +141,26 @@ jobs:
           path: scan/image.tar
           retention-days: 1
           if-no-files-found: error
+
+  disaster-recovery:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Prepare isolated drill dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends restic
+          restic version
+          docker pull postgres:16-alpine
+          docker pull ubuntu:24.04
+          docker pull nginx:alpine
+          docker pull ghcr.io/hetsunya/vpn-bot@sha256:f1821c59a2ae9ee879a2cb7ba3f2a7b84f798973f8cb85b41283cfaede8ae389
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 https://github.com/MHSanaei/3x-ui/releases/download/v3.13.5/x-ui-linux-amd64.tar.gz -o panel.tgz
+          echo "580cb7efc0e9924b4178216aad043a491cc3fd6ca9020ce2f8db38f1ee883543  panel.tgz" | sha256sum -c -
+          tar xzf panel.tgz x-ui/x-ui
+      - name: Encrypted recovery drill with synthetic data and no service egress
+        run: python3 -B deploy/dr/drill.py "$RUNNER_TEMP/x-ui/x-ui"
