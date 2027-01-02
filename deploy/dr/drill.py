@@ -50,7 +50,8 @@ def write(root, path, value="fixture"):
 def fixture(root, binary, pg):
     for p in COMMON + MASTER + ["etc/systemd/system/x-ui.service", "etc/ufw/user.rules",
                                "etc/ufw/user6.rules", "etc/vpn-node/config", "etc/vpn-node/admin.json",
-                               "etc/vpn-node/node.json", "etc/vpn-node/renew.sh", "etc/vpn-node/tls/key"]:
+                               "etc/vpn-node/node.json", "etc/vpn-node/renew.sh", "etc/vpn-node/tls/privkey.pem",
+                               "etc/vpn-node/tls/fullchain.pem"]:
         if p not in ("etc/systemd/system", "etc/ufw", "etc/nginx", "root/cert/ip",
                      "opt/vpn-bot/migrations", "opt/vpn-bot/deploy"):
             write(root, p)
@@ -193,9 +194,10 @@ def test_service(db, folder):
             for route in ["subscription", "connect"]:
                 body = run("docker", "exec", nginx, "curl", "--retry", "5", "--retry-connrefused",
                            "-fsSk", f"https://127.0.0.1:8443/{route}/{TOKEN}")
-                require(body and b"private" not in body if route == "subscription" else TOKEN.encode() in body,
-                        "route_content")
-                if route == "subscription":
+                if route == "connect":
+                    require(TOKEN.encode() in body, "guide_token")
+                else:
+                    require(body and b"private" not in body, "subscription_content")
                     lines = body.decode().strip().splitlines()
                     require(len(lines) == 2 and all(v.startswith("vless://" + CLIENT + "@") for v in lines),
                             "identity")

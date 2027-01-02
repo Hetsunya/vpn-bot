@@ -16,7 +16,7 @@ import tempfile
 import time
 import uuid
 
-from state import Database, archive_config, digest, panel, require, run, snapshot
+from state import COMMON, MASTER, RECEIVER, Database, archive_config, digest, panel, require, run, snapshot
 
 TAG = "vpn-dr-v1"
 HEX = "[0-9a-f]{64}"
@@ -90,7 +90,8 @@ def validate(folder, host, kind):
     require(m["files"] == {p: digest(folder / p) for p in names}, "checksum")
     require(panel(folder / "panel.db") == m["panel"], "panel_inventory")
     with tarfile.open(folder / "host.tar.gz", "r:gz") as tar:
-        require(m["paths"] and set(m["paths"]) <= set(tar.getnames()), "missing_configuration")
+        required = COMMON + (MASTER if kind == "master" else RECEIVER)
+        require(set(required) <= set(m["paths"]) <= set(tar.getnames()), "missing_configuration")
     return m
 
 
@@ -210,6 +211,7 @@ def main():
         os.environ["TMPDIR"] = tmp
         repo = Repository(CONF, cfg)
         if args.action == "backup":
+            repo.snapshots()
             folder = parent / "bundle"
             m = make_bundle(folder, cfg, Path("/"), live(cfg))
             validate(folder, cfg["host"], cfg["kind"])

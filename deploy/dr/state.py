@@ -149,6 +149,11 @@ def archive_config(root, target, kind):
     paths += [p for p in OPTIONAL if (root / p).exists()]
     for p in ["etc/systemd/system/x-ui.service", "etc/ufw/user.rules", "etc/ufw/user6.rules"]:
         require((root / p).is_file(), "missing_configuration")
+    tls = root / ("root/cert/ip" if kind == "master" else "etc/vpn-node/tls")
+    for filename in ("privkey.pem", "fullchain.pem"):
+        key = tls / filename
+        require(key.resolve().is_relative_to(tls.parent.resolve()) and key.is_file()
+                and key.stat().st_size, "missing_tls_material")
     if kind == "receiver":
         for p in ("config", "admin.json", "node.json", "renew.sh", "tls"):
             require((root / "etc/vpn-node" / p).exists(), "missing_receiver")

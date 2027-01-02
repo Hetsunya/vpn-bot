@@ -54,6 +54,7 @@ class BackupTest(unittest.TestCase):
     @patch("backup.time.sleep")
     def test_failure_retry_and_partial_upload(self, sleep):
         repo = object.__new__(backup.Repository)
+        repo.host = "fixture"
         error = subprocess.CalledProcessError(1, ["secret-value"], stderr=b"secret-value")
         out = io.StringIO()
         with contextlib.redirect_stdout(out), patch.object(repo, "exec", side_effect=error) as call:
@@ -95,7 +96,11 @@ class BackupTest(unittest.TestCase):
                 repo.maintain(self.root, True)
             repo.cfg["hours"] = 48
             repo.maintain(self.root, True)
-            self.assertEqual(len(repo.snapshots()), 2)
+            # Restic retains the oldest available snapshot for an unfilled calendar bucket.
+            remaining = repo.snapshots()
+            self.assertEqual(len(remaining), 3)
+            self.assertIn("10:02:00", remaining[1]["time"])
+            self.assertIn("10:00:00", remaining[2]["time"])
         repo.exec("backup", "--host", "other", "bundle", cwd=self.root)
         with self.assertRaisesRegex(ValueError, "mixed_repository"):
             repo.snapshots()
