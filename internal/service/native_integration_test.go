@@ -13,6 +13,7 @@ import (
 	"github.com/shopspring/decimal"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -25,6 +26,8 @@ import (
 type fakeMaster struct {
 	sync.Mutex
 	client                        map[string]any
+	remoteOnly, expireSession     bool
+	logins                        int
 	ids                           []int
 	pause, resume                 chan struct{}
 	lose, offline, partial, extra bool
@@ -44,15 +47,23 @@ func (m *fakeMaster) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, `<meta name="csrf-token" content="a">`)
 		return
 	case path == "/login", path == "/csrf-token":
+		if path == "/login" {
+			m.logins++
+		}
 		obj = "a"
 	case path == "inbounds/list":
+		if m.expireSession {
+			m.expireSession = false
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
 		var rows []any
 		n := 2
 		if m.extra {
 			n++
 		}
 		for i := 1; i <= n; i++ {
-			if m.partial && i == 2 {
+			if (m.partial && i == 2) || (m.remoteOnly && i == 1) {
 				continue
 			}
 			rows = append(rows, map[string]any{"enable": true, "id": i, "nodeId": i - 1, "port": 443, "protocol": "vless", "remark": fmt.Sprint("City", i), "streamSettings": map[string]any{"security": "reality", "network": "tcp", "realitySettings": map[string]any{"serverNames": []string{"s.example"}, "shortIds": []string{"01"}, "settings": map[string]any{"publicKey": realityKey(i)}}}})
@@ -126,7 +137,7 @@ func TestNativeLifecycle(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			db := sandbox(t)
 			ctx := t.Context()
-			m := &fakeMaster{lose: true}
+			m := &fakeMaster{lose: true, remoteOnly: mode == "remote-only"}
 			h := httptest.NewTLSServer(m)
 			defer h.Close()
 			jobs := &repository.DeliveryStore{DB: db}
@@ -177,12 +188,46 @@ func TestNativeLifecycle(t *testing.T) {
 			pass(false)
 			pass(true)
 			access(nil)
+			baseline, err := s.Access(ctx, 42)
+			check(err)
+			if baseline.URL != grant.SubscriptionURL || !baseline.Until.Equal(grant.ExpiresAt.Truncate(time.Microsecond)) {
+				t.Fatal("stored grant differs from purchase")
+			}
 			original := grant.PanelClientID
 			m.Lock()
 			native := m.client["subId"]
+			// Model a manual experimental binding. The worker must neither detach
+			// it nor keep distributing an unverified snapshot. Only the operator
+			// removes it, then the original grant should recover without recreation.
+			expectedIDs := append([]int(nil), m.ids...)
+			m.ids = append(m.ids, 99)
+			m.Unlock()
+			exec("UPDATE node_clients SET next_sync_at=now()")
+			pass(false)
+			access(ErrUnavailable)
+			m.Lock()
+			if !slices.Equal(m.ids, append(slices.Clone(expectedIDs), 99)) || m.client["id"] != original {
+				t.Fatal("unexpected binding mutated")
+			}
+			m.ids = expectedIDs
+			m.expireSession = true
+			logins := m.logins
+			m.Unlock()
+			s.master.refreshed = time.Time{}
+			pass(true)
+			access(nil)
+			view, err := s.Access(ctx, 42)
+			check(err)
+			if view.URL != baseline.URL || !view.Until.Equal(baseline.Until) || view.Ready != len(ids)+1 {
+				t.Fatal("grant changed after recovery")
+			}
+			m.Lock()
+			if m.logins != logins+1 || m.client["subId"] != native || m.client["id"] != original || !slices.Equal(m.ids, append(slices.Clone(ids), 2)) {
+				t.Fatal("reauthentication or approved membership failed")
+			}
 			m.Unlock()
 			exec("UPDATE subscriptions SET expires_at=now()-interval '1 day'")
-			_, err := s.DisableExpiredSubscriptions(ctx)
+			_, err = s.DisableExpiredSubscriptions(ctx)
 			check(err)
 			access(repository.ErrNotFound)
 			pause, resume := make(chan struct{}), make(chan struct{})

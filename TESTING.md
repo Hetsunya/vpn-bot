@@ -92,3 +92,9 @@ Use the [opt-in local guide and captured previews](docs/telegram-ux.md#preview-a
 ### Native master
 
 Later, verify remote-only placement, native synchronization during partitions, compromised UUID rejection, actual client refresh under 503, Telegram outage and host reboot. Verify both registered routes and the original subscription origin before any address migration. Record remote evidence separately from application job success.
+
+### Stage 4.3 isolation and ingress
+
+- `TestNativeLifecycle` runs combined and remote-only grant scenarios with a real isolated PostgreSQL database and synthetic TLS panel. In remote-only mode there is no local row. Unexpected extra membership must deny unsafe delivery until operator correction. A subsequent 401 must recover with the same client, key, paid deadline and approved set. `TestRemoteCatalogRequiresRemoteOwnership` rejects local or invalid ownership and wrong ports.
+- `bash deploy/test.sh` checks node automation and release validation. `python3 -B deploy/test_ingress.py` needs Docker and OpenSSL. It mounts the actual template with temporary TLS files, verifies both paths, denial, methods, headers and the rate limit, and removes only its own container.
+- For an authorized existing staging deployment see [read-only image, migration and HTTPS checks](docs/staging-release.md). These do not measure transport reachability or prove natural panel expiration.

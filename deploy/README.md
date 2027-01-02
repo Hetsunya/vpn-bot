@@ -127,3 +127,7 @@ Run `bash deploy/test.sh` and `shellcheck deploy/*.sh` on Linux. [CI](../.github
 Local isolated tests used a Debian 12 master and Ubuntu 24.04 remote, 3x-ui 3.13.5 and Xray 26.12.22 on amd64, with locally trusted test certificates. Registering twice left one online record. The master adopted one remote inbound. A synthetic client attached to both inbounds appeared on the remote. A test-only master HTTPS feed returned two VLESS entries with the same UUID and the remote address. A stopped node probed offline and recovered on restart. A separate 1 CPU, 1 GB container exercised repeat setup and key preservation with simulated host services, firewall, preflight and ACME issuance.
 
 See [live validation](../docs/amsterdam-staging.md) for the two-host results. Scheduled certificate replacement, arm64 and conflicting master changes still need independent tests.
+
+## Control host
+
+These node tools do not provision the control host. Use the [network policy](../docs/control-plane-isolation.md), [nginx template](nginx-staging.conf) and [release checker](../docs/staging-release.md). Keep management, native subscription and health routes private. The [rotation guide](../docs/credential-rotation.md) covers enrollment cleanup and scoped tokens.

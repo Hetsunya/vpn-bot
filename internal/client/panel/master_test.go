@@ -1,7 +1,9 @@
 package panel
 
 import (
+	"bytes"
 	"encoding/base64"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -103,5 +105,35 @@ func TestExpiredNativeSessionReauthenticates(t *testing.T) {
 		} else if err != nil || got.Client["id"] != "same" || logins != 1 || reads != 2 {
 			t.Fatal("session did not recover", err)
 		}
+	}
+}
+
+func TestRemoteCatalogRequiresRemoteOwnership(t *testing.T) {
+	// Even when the address and public key match, the controller must never
+	// publish a local inbound as an approved remote.
+	for _, tc := range []struct {
+		name       string
+		node, port int
+		ok         bool
+	}{
+		{"remote", 7, 443, true}, {"local", 0, 443, false}, {"wrong port", 7, 8443, false}, {"invalid node", -1, 443, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/panel/api/inbounds/list" {
+					t.Error("unexpected panel call")
+					w.WriteHeader(404)
+					return
+				}
+				fmt.Fprintf(w, `{"success":true,"obj":[{"id":2,"nodeId":%d,"port":%d,"enable":true,"protocol":"vless","remark":"Remote","streamSettings":{"network":"tcp","security":"reality","realitySettings":{"serverNames":["example.org"],"shortIds":["01"],"settings":{"publicKey":"%s"}}}}]}`, tc.node, tc.port, base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32)))
+			}))
+			defer h.Close()
+			c := NewClientWithHTTPClient(h.URL, "", "", h.Client())
+			c.token = "test"
+			targets, err := c.Targets(t.Context(), nil, Publication{2: {Host: "ams.example", Port: 443}})
+			if (err == nil) != tc.ok || tc.ok && len(targets) != 1 || !tc.ok && len(targets) > 0 {
+				t.Fatal("unsafe or missing remote target")
+			}
+		})
 	}
 }

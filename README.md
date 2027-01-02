@@ -1,6 +1,6 @@
 # OBHOD VPN bot
 
-A Go service for selling renewable VPN access through a Russian-language Telegram bot. One subscription gives a user one stable URL for all successfully provisioned active nodes. The application is an MVP. [Staging ingress requires repair](docs/stage-4.2.2-validation.md) before subscription refresh. See the [roadmap](ROADMAP.md) for production checks.
+A Go service for selling renewable VPN access through a Russian-language Telegram bot. One subscription gives a user one stable URL for all successfully provisioned active nodes. The application is an MVP. [Stage 4.3](docs/stage-4.3.md) verified both public routes and preserved the two-location subscription. See [control plane isolation](docs/control-plane-isolation.md) and [release and rollback](docs/staging-release.md). See the [roadmap](ROADMAP.md) for production checks.
 
 ## Features and architecture
 

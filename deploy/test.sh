@@ -28,7 +28,7 @@ reject "${cmd[@]}" --location
 bash healthcheck.sh --dry-run
 reject bash healthcheck.sh --invalid
 reject bash register-node.sh --dry-run
-python3 -B -m unittest -v test_panel
+python3 -B -m unittest -v test_panel test_release_check
 # Provider images may mask the boot unit even when ufw status says active.
 (
     # shellcheck source=firewall.sh
