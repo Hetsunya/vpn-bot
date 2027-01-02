@@ -55,7 +55,7 @@ PROOF += """
 select version,checksum from schema_migrations order by version;
 select current_user, current_setting('server_version_num')::integer / 10000,
        rolcanlogin and not (rolsuper or rolcreatedb or rolcreaterole or rolreplication or rolbypassrls)
-       and has_schema_privilege('public','USAGE,CREATE')
+       and has_schema_privilege('public','USAGE') and has_schema_privilege('public','CREATE')
        and not exists(select from pg_tables where schemaname='public' and tableowner<>current_user)
 from pg_roles where rolname=current_user;
 """
@@ -154,5 +154,6 @@ def archive_config(root, target, kind):
             require((root / "etc/vpn-node" / p).exists(), "missing_receiver")
     with tarfile.open(target, "x:gz", compresslevel=2, dereference=False) as tar:
         for path in paths:
-            tar.add(root / path, arcname=path)
+            tar.add(root / path, arcname=path, filter=lambda item: None if
+                    item.name in ("etc/vpn-node/lego", "etc/vpn-node/renew.lock") else item)
     return paths

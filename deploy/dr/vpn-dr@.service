@@ -1,0 +1,27 @@
+[Unit]
+Description=VPN recovery repository operation %i
+Wants=network-online.target
+After=network-online.target
+ConditionPathExists=/etc/vpn-dr/host.json
+
+[Service]
+Type=oneshot
+UMask=0077
+EnvironmentFile=-/etc/vpn-dr/backend.env
+ExecStart=/usr/bin/python3 -EsB /usr/local/lib/vpn-dr/dr/backup.py %i
+RuntimeDirectory=vpn-dr
+RuntimeDirectoryMode=0700
+TimeoutStartSec=5min
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=read-only
+NoNewPrivileges=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+LimitCORE=0
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7

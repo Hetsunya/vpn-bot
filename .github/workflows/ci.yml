@@ -161,6 +161,12 @@ jobs:
           cd "$RUNNER_TEMP"
           curl -fsSL --retry 3 https://github.com/MHSanaei/3x-ui/releases/download/v3.13.5/x-ui-linux-amd64.tar.gz -o panel.tgz
           echo "580cb7efc0e9924b4178216aad043a491cc3fd6ca9020ce2f8db38f1ee883543  panel.tgz" | sha256sum -c -
-          tar xzf panel.tgz x-ui/x-ui
+          tar xzf panel.tgz
+          chmod +x x-ui/x-ui x-ui/bin/xray-linux-amd64
+          docker pull ghcr.io/hetsunya/vpn-bot@sha256:4fbbeddddffbb9775af09f49e4d25abaa0d38b6f4b3785984dc8b5e7c9f5e999
+      - name: Validate timers and test fail-closed backup handling
+        run: |
+          systemd-analyze verify deploy/dr/vpn-dr*.timer deploy/dr/vpn-dr@.service
+          python3 -B deploy/dr/test_backup.py
       - name: Encrypted recovery drill with synthetic data and no service egress
         run: python3 -B deploy/dr/drill.py "$RUNNER_TEMP/x-ui/x-ui"

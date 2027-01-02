@@ -20,6 +20,7 @@ from state import COMMON, MASTER, digest, require, run, sandbox
 BASE = Path(__file__).resolve().parents[2]
 REV = "680aaeff30e1a40ca646fd0c0320395818e5551e"
 BOT = "ghcr.io/hetsunya/vpn-bot@sha256:f1821c59a2ae9ee879a2cb7ba3f2a7b84f798973f8cb85b41283cfaede8ae389"
+CANDIDATE = "ghcr.io/hetsunya/vpn-bot@sha256:4fbbeddddffbb9775af09f49e4d25abaa0d38b6f4b3785984dc8b5e7c9f5e999"
 TARGETS = "1=fra.example:443,2=ams.example:443"
 ADMIN = "https://127.0.0.1:2053/manage"
 SUB = "https://127.0.0.1:2096/sub"
@@ -45,6 +46,7 @@ def write(root, path, value="fixture"):
     dest.write_text(value)
 
 
+@contextmanager
 def fixture(root, binary, pg):
     for p in COMMON + MASTER + ["etc/systemd/system/x-ui.service", "etc/ufw/user.rules",
                                "etc/ufw/user6.rules", "etc/vpn-node/config", "etc/vpn-node/admin.json",
@@ -66,6 +68,7 @@ def fixture(root, binary, pg):
         "ubuntu:24.04", "/x-ui", "migrate")
     with closing(sqlite3.connect(panel / "x-ui.db")) as db:
         db.execute("pragma journal_mode=WAL")
+        db.execute("insert or replace into settings(key,value) values('webPort','2053')")
         db.execute("insert into clients(id,email,uuid,sub_id,expiry_time,enable) values(1,'fixture',?,'private',?,1)",
                    (CLIENT, DEADLINE))
         db.execute("""insert into nodes(id,name,address,port,api_token,enable,guid)
@@ -140,11 +143,33 @@ def config(root, pg, kind):
     return Repository(conf, cfg)
 
 
+def panel_start(folder, binary):
+    # Only an expendable copy of a synthetic DB is ever opened by the real panel.
+    scratch = folder.parent / "panel-runtime"
+    scratch.mkdir()
+    shutil.copyfile(folder / "panel.db", scratch / "x-ui.db")
+    with process("docker", "run", "--pull=never", "-d", "--network", "none",
+                 "--user", str(os.getuid()), "-v", f"{scratch}:/etc/x-ui",
+                 "-v", f"{binary.parent}:/usr/local/x-ui", "-w", "/usr/local/x-ui",
+                 "ubuntu:24.04", "./x-ui") as cid:
+        for _ in range(20):
+            listening = run("docker", "exec", cid, "cat", "/proc/net/tcp", "/proc/net/tcp6")
+            if any(line.split()[1].endswith(b":0805") and line.split()[3] == b"0A"
+                   for line in listening.splitlines() if len(line.split()) >= 4):
+                log("isolated_panel_listener", kind=folder.parent.name)
+                return
+            time.sleep(0.5)
+        raise RuntimeError("panel_start")
+
+
 def test_service(db, folder):
     proxy = folder.parent / "proxy"
     with tarfile.open(folder / "host.tar.gz") as tar:
         for path in ["etc/nginx/conf.d/default.conf", "root/cert/ip/privkey.pem", "root/cert/ip/fullchain.pem"]:
             write(proxy, path, tar.extractfile(path).read().decode())
+    # A same-schema upgrade preflight cannot change the payment or entitlement proof.
+    run(*bot(db), "--rm", CANDIDATE, "-migrate-only")
+    require(db.query(PROOF) == (folder / "proof").read_text().strip(), "schema_or_data_changed")
     started = time.monotonic()
     with process(*bot(db), "-d", BOT) as cid:
         for _ in range(35):
@@ -168,7 +193,12 @@ def test_service(db, folder):
             for route in ["subscription", "connect"]:
                 body = run("docker", "exec", nginx, "curl", "--retry", "5", "--retry-connrefused",
                            "-fsSk", f"https://127.0.0.1:8443/{route}/{TOKEN}")
-                require(body, "empty_route")
+                require(body and b"private" not in body if route == "subscription" else TOKEN.encode() in body,
+                        "route_content")
+                if route == "subscription":
+                    lines = body.decode().strip().splitlines()
+                    require(len(lines) == 2 and all(v.startswith("vless://" + CLIENT + "@") for v in lines),
+                            "identity")
     require(db.query("select count(*) from settlement_review where resolved_at is null") == "40", "review")
     require(db.query("select count(*) from payment_applications") == "1", "applications")
 
@@ -179,7 +209,7 @@ def drill(root, binary):
             ["org.opencontainers.image.revision"] == REV, "bot_image")
     repos = {kind: config(root, pg, kind) for kind in ("master", "receiver")}
     source = root / "source"
-    with contextmanager(fixture)(source, binary, pg) as db:
+    with fixture(source, binary, pg) as db:
         for kind, repo in repos.items():
             parent = root / kind
             parent.mkdir()
@@ -204,6 +234,8 @@ def drill(root, binary):
     log("both_restored", seconds=elapsed(start))
     master = root / "master/bundle"
     receiver = root / "receiver/bundle"
+    for folder in (master, receiver):
+        panel_start(folder, binary)
     tick = time.monotonic()
     with sandbox(pg, "owner", "vpn") as db:
         db.restore(master)

@@ -42,7 +42,7 @@ def lock(work):
         yield
 
 
-def inventory(folder, kind):
+def inventory(kind):
     names = {"panel.db", "host.tar.gz"}
     if kind == "master":
         names.update({"proof", "postgres.dump"})
@@ -55,6 +55,8 @@ def make_bundle(folder, cfg, root, database=None):
     kind = cfg["kind"]
     manifest = dict(format=1, host=cfg["host"], kind=kind, started=started, run=uuid.uuid4().hex,
                     key_version=cfg["key_version"], panel_version=cfg["panel_version"])
+    if "binaries" in cfg:
+        manifest["binaries"] = cfg["binaries"]
     if kind == "master":
         manifest.update(image=cfg["image"], revision=cfg["revision"], pg_image=cfg["pg_image"])
         manifest["pg"] = database.dump(folder, root / "opt/vpn-bot/migrations")
@@ -62,7 +64,7 @@ def make_bundle(folder, cfg, root, database=None):
     manifest["panel"] = snapshot(root / "etc/x-ui/x-ui.db", folder / "panel.db")
     manifest["panel_end"] = int(time.time())
     manifest["paths"] = archive_config(root, folder / "host.tar.gz", kind)
-    manifest["files"] = {name: digest(folder / name) for name in inventory(folder, kind)}
+    manifest["files"] = {name: digest(folder / name) for name in inventory(kind)}
     manifest["finished"] = int(time.time())
     (folder / "manifest.json").write_text(json.dumps(manifest, sort_keys=True))
     return manifest
@@ -70,7 +72,7 @@ def make_bundle(folder, cfg, root, database=None):
 
 def validate(folder, host, kind):
     require(folder.is_dir() and not folder.is_symlink(), "invalid_bundle")
-    names = inventory(folder, kind)
+    names = inventory(kind)
     require({p.name for p in folder.iterdir()} == names | {"manifest.json"} and
             all(p.is_file() and not p.is_symlink() and p.stat().st_size for p in folder.iterdir()),
             "incomplete_bundle")
@@ -170,6 +172,9 @@ class Repository:
 def live(cfg):
     """Use only the existing running service and the unprivileged database owner."""
     require(run("/usr/local/x-ui/x-ui", "-v").decode().strip() == cfg["panel_version"], "panel_version")
+    bins = [Path("/usr/local/x-ui/x-ui"), *Path("/usr/local/x-ui/bin").glob("xray-linux-*")]
+    require(len(bins) >= 2, "xray_missing")
+    cfg["binaries"] = {p.name: digest(p) for p in bins if p.is_file()}
     if cfg["kind"] == "receiver":
         return None
     root = Path("/opt/vpn-bot")
