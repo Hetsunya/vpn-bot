@@ -1,0 +1,10 @@
+[Unit]
+Description=Check the newest committed VPN recovery point
+
+[Timer]
+OnCalendar=*-*-* *:03/5:00 UTC
+AccuracySec=5s
+Unit=vpn-dr@fresh.service
+
+[Install]
+WantedBy=timers.target

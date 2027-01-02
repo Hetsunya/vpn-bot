@@ -1,0 +1,11 @@
+[Unit]
+Description=Take an encrypted VPN recovery point
+
+[Timer]
+OnCalendar=*-*-* *:00/10:00 UTC
+AccuracySec=5s
+Persistent=true
+Unit=vpn-dr@backup.service
+
+[Install]
+WantedBy=timers.target

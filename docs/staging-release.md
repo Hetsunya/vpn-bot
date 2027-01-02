@@ -2,6 +2,12 @@
 
 Use the single existing Compose project `vpn-staging` in `/opt/vpn-bot`. Keep one bot writer. This guide covers an existing database with **no pending migrations**. For a schema change first follow [isolated rehearsal and recovery](deployment.md). Do not use the base build alone on a live host. It selects PostgreSQL bootstrap credentials and can replace a verified release with an unlabelled local image.
 
+## Recovery gate
+
+Use the [Stage 4.4 backup design](backup-and-recovery.md) and [incident runbook](disaster-recovery-runbook.md). The CI drill uses synthetic fixtures. Live timers and independent storage require separate approval. Before a release, identify a recoverable point for both authorities and record its age, hash evidence, key generation, latest confirmed settlements and pending work privately. Hold deployment and investigate if backups or integrity checks fail.
+
+Keep the pin in the protected backup profile aligned with the release overlay, including a rollback. A changed revision, digest or migration chain intentionally stops the scheduled collector. After cutover check a new encrypted recovery point and age once the approved service exists. Do not copy the incident workspace into the checkout or start a restored bot against live integrations.
+
 ## Before changing a running service
 
 1. Confirm owner approval for interruption. Record the current digest, revision, effective project files, start times and health. Back up the protected environment, TLS, firewall and panel configuration. Use SQLite online backup plus integrity check for each impacted panel. Save untagged/local images with `docker image save`, verify the archive, and keep the original Compose inputs. Capture a consistent PostgreSQL custom dump and read it with `pg_restore -f /dev/null`. Verify checksums. Preserve a restricted identity baseline and payment evidence. Keep these files outside Git.

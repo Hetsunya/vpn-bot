@@ -56,3 +56,15 @@ admin.json
 node.json
 master.json
 __pycache__/
+
+# Recovery workspaces and protected operator inputs belong outside this tree.
+*.db
+*.db-wal
+*.db-shm
+**/bundle/
+**/vpn-dr/
+**/restic-repo/
+host.json
+policy.json
+confirmed.json
+*.restic

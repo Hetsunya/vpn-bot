@@ -98,3 +98,11 @@ Later, verify remote-only placement, native synchronization during partitions, c
 - `TestNativeLifecycle` runs combined and remote-only grant scenarios with a real isolated PostgreSQL database and synthetic TLS panel. In remote-only mode there is no local row. Unexpected extra membership must deny unsafe delivery until operator correction. A subsequent 401 must recover with the same client, key, paid deadline and approved set. `TestRemoteCatalogRequiresRemoteOwnership` rejects local or invalid ownership and wrong ports.
 - `bash deploy/test.sh` checks node automation and release validation. `python3 -B deploy/test_ingress.py` needs Docker and OpenSSL. It mounts the actual template with temporary TLS files, verifies both paths, denial, methods, headers and the rate limit, and removes only its own container.
 - For an authorized existing staging deployment see [read-only image, migration and HTTPS checks](docs/staging-release.md). These do not measure transport reachability or prove natural panel expiration.
+
+### Stage 4.4 encrypted recovery
+
+Run the `disaster-recovery` job in [CI](.github/workflows/ci.yml) or repeat its steps on an isolated disposable Ubuntu 24.04 runner. Use Python 3.12, restic 0.16.4, systemd-analyze, OpenSSL and Docker. Never copy a real environment into this drill. Prepare the exact images and checksum-pinned panel release as in CI.
+
+- `python3 -B deploy/dr/test_backup.py` tests read-only WAL capture, missing and corrupt data, retry and partial-upload behavior, locking, freshness, retention boundaries and isolation. Its deletion and corruption tests operate only in a freshly initialized temporary repository.
+- `python3 -B deploy/dr/drill.py "$RUNNER_TEMP/x-ui/x-ui"` builds two synthetic recovery sets, drops the disposable source, restores from encrypted repositories and checks both panels, database, HTTP routes, retry state, idempotency constraints and conflict handling. Use only a newly unpacked binary directory. The disposable panel containers can write to it. Do not use any installed panel directory.
+- Logs contain aggregate results, no real credentials. Do not upload decrypted fixtures or restic repositories as artifacts. The separate native integration suite exercises successful reconciliation against a mock panel. See [the report](docs/stage-4.4.md) for what the drill cannot establish.
